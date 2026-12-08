@@ -1,27 +1,18 @@
 """
-PASTL: fine-tunes the Enformer trunk to predict a single protein-abundance
-z-score from one-hot DNA.
+PASTL: fine-tunes the Enformer trunk to predict a protein-abundance z-score from one-hot DNA.
 
-The frozen Enformer trunk maps [B, 196608, 4] -> [B, 896, 3072] embeddings; its
-upper transformer blocks and final pointwise layer are unfrozen in the second
-training stage. Two interchangeable heads (cfg.attention_head) reduce the 896
-bins to a scalar:
-
-  attention_head=True (default): gene-body-masked spatial attention pooling. A
-    3072 -> bottleneck projection (Linear/ReLU/Dropout), a per-bin attention
-    score (bottleneck -> hidden Tanh -> 1) softmaxed over bins with a gene-body
-    mask restricting attention to bins overlapping the target transcript, a
-    mask-renormalized weighted sum over bins, dropout, and a linear read-out.
-
-  attention_head=False (ablation): extract the central bin (index 448) and apply
-    a single linear layer to a scalar.
+The Enformer trunk maps [B, 196608, 4] to [B, 896, 3072] embeddings; its upper
+transformer blocks and final pointwise layer are unfrozen in the second training
+stage. The head reduces the 896 bins to a scalar:
+  attention_head=True   spatial attention pooling, restricted by the gene-body mask
+  attention_head=False  a linear layer on the central bin (Central Bin Linear)
 """
 
 import torch
 import torch.nn as nn
 from enformer_pytorch import Enformer
 
-# Monkey-patch to fix compatibility with newer transformers versions (e.g. 5.14+)
+# Compatibility with transformers versions that expect all_tied_weights_keys
 if not hasattr(Enformer, 'all_tied_weights_keys'):
     Enformer.all_tied_weights_keys = property(lambda self: {})
 
@@ -42,7 +33,7 @@ class PASTLFinetune(nn.Module):
             use_tf_gamma=False
         )
 
-        # Enable activation checkpointing to save VRAM across 11 transformer blocks
+        # Activation checkpointing
         if hasattr(self.enformer, 'use_checkpointing'):
             self.enformer.use_checkpointing = True
 
@@ -51,7 +42,7 @@ class PASTLFinetune(nn.Module):
             param.requires_grad = False
             
         if self.attention_head:
-            # --- Complex Projection Head ---
+            # --- Attention head ---
             self.pointwise = nn.Sequential(
                 nn.Linear(self.enformer_dim, cfg.bottleneck_dim),
                 nn.ReLU(),
@@ -67,8 +58,7 @@ class PASTLFinetune(nn.Module):
             self.output_head = nn.Linear(cfg.bottleneck_dim, 1)
             self._init_weights()
         else:
-            # --- Simple Linear Head ---
-            # Single linear layer directly mapped from Enformer dim (3072) to scalar (1)
+            # --- Central-bin linear head ---
             self.output_head = nn.Linear(self.enformer_dim, 1)
 
     def unfreeze_trunk(self):
@@ -104,14 +94,7 @@ class PASTLFinetune(nn.Module):
         return self.output_head.parameters()
 
     def forward(self, dna_seq, return_features=False, gene_mask=None, **kwargs):
-        """
-        Forward pass.
-        Args:
-            dna_seq: [B, L, 4] tensor of one-hot encoded DNA sequences.
-            gene_mask: [B, 896] gene-body mask used by the attention head.
-        Returns:
-            [B, 1] tensor of predicted z-scores.
-        """
+        """dna_seq [B, L, 4] one-hot and gene_mask [B, 896] -> [B, 1] predicted z-scores."""
         # Enformer trunk -> embeddings [B, 896, 3072]
         _, embeddings = self.enformer(dna_seq, return_embeddings=True)
 
@@ -128,14 +111,11 @@ class PASTLFinetune(nn.Module):
             latent_feats = torch.sum(embeddings * weights, dim=1)
             prediction = self.output_head(self.final_dropout(latent_feats))
         else:
-            # Extract the central spatial bin
-            # Enformer outputs 896 bins. The exact centre is bin index 448 (0-indexed).
+            # central bin (448 of 896)
             center_bin_idx = embeddings.shape[1] // 2
             
-            # Shape: [B, 3072]
             latent_feats = embeddings[:, center_bin_idx, :]
 
-            # Project to a scalar
             prediction = self.output_head(latent_feats)
 
         if return_features:

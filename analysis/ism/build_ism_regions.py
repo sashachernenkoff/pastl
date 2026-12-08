@@ -1,23 +1,11 @@
 r"""
-Build the ISM regions manifest from priority genes, sequences_protein.bed,
-and the GENCODE v36 annotation GTF.
-
-For each priority gene, extracts intervals for:
-  tss       — TSS ± --tss_flank bp (default 2000)
-  utr5      — 5' UTR exons from GENCODE transcript (inferred from UTR/CDS boundaries)
-  utr3      — 3' UTR exons from GENCODE transcript
-  gene_body — first exon start to last exon end (written for optional --include_gene_body
-              mode in run_ism.py; filtered out by default)
-
-All intervals are clipped to the Enformer window [tss - 98304, tss + 98304).
-Coordinates are 0-based, half-open (BED convention).
-
-Output: {output_dir}/ism_regions.tsv
-  Columns: symbol, chrom, start, end, region_type, strand, tss
+Build the ISM regions manifest for the priority genes: TSS +-2 kb and the target
+transcript's 5'UTR, 3'UTR and CDS exons (GENCODE v36), clipped to the Enformer window.
 
 Usage:
-  python build_ism_regions.py \
+  python analysis/ism/build_ism_regions.py \
       --priority_genes out/analysis/ism/priority_genes.tsv \
+      --gtf /path/to/gencode.v36.annotation.gtf.gz \
       --output_dir out/analysis/ism
 """
 import argparse
@@ -46,13 +34,7 @@ def _parse_attr(attr_str, key):
 
 
 def load_utr_cds_from_gtf(gtf_path, tx_ids):
-    """
-    Stream the GENCODE GTF and collect UTR + CDS feature intervals for each
-    transcript in tx_ids (unversioned ENST strings).
-
-    Returns dict: tx_id -> {'utr': [(start, end),...], 'cds': [(start, end),...]}
-    Coordinates are 0-based, half-open.
-    """
+    """{tx_id: {'utr': [(start, end)], 'cds': [(start, end)]}} (0-based, half-open) for unversioned tx_ids."""
     tx_set = set(tx_ids)
     records = {tx: {"utr": [], "cds": []} for tx in tx_set}
 
@@ -90,12 +72,7 @@ def load_utr_cds_from_gtf(gtf_path, tx_ids):
 
 
 def classify_utrs(utr_intervals, cds_intervals, strand):
-    """
-    Split UTR intervals into 5' and 3' lists based on CDS boundaries.
-
-    On + strand: UTRs ending before the first CDS start are 5'; the rest are 3'.
-    On - strand: UTRs starting after the last CDS end are 5'; the rest are 3'.
-    """
+    """Split UTR intervals into 5' and 3' by their side of the CDS (strand-aware)."""
     if not utr_intervals:
         return [], []
     if not cds_intervals:
@@ -151,8 +128,7 @@ def main():
     if missing:
         print(f"  WARNING: {len(missing)} priority genes not in BED file: {missing}")
 
-    # Strip version suffix from transcript IDs (sequences_protein.bed stores unversioned,
-    # but defensive split handles both cases)
+    # unversioned transcript IDs
     tx_ids = bed["txid"].astype(str).str.split(".").str[0].tolist()
 
     print(f"Parsing GTF for {len(tx_ids)} transcripts from:\n  {args.gtf}")
@@ -184,17 +160,9 @@ def main():
         for s, e in clip_to_window(utr3, win_start, win_end):
             rows.append((sym, chrom, s, e, "utr3", strand, tss))
 
-        # Gene body (first exon start to last exon end) — included so
-        # run_ism.py can optionally activate it via --include_gene_body.
-        try:
-            exon_starts = [int(x) for x in str(g["exonstarts"]).split(",") if x]
-            exon_ends = [int(x) for x in str(g["exonends"]).split(",") if x]
-            if exon_starts and exon_ends:
-                gb_s, gb_e = min(exon_starts), max(exon_ends)
-                for s, e in clip_to_window([(gb_s, gb_e)], win_start, win_end):
-                    rows.append((sym, chrom, s, e, "gene_body", strand, tss))
-        except (ValueError, AttributeError):
-            pass
+        # CDS rows last
+        for s, e in clip_to_window(rec["cds"], win_start, win_end):
+            rows.append((sym, chrom, s, e, "cds", strand, tss))
 
     out_df = pd.DataFrame(
         rows, columns=["symbol", "chrom", "start", "end", "region_type", "strand", "tss"]

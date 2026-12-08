@@ -1,16 +1,11 @@
 r"""
-Pre-build and cache all protein sequences before training.
-
-Reads sequences_protein.bed for the protein list and their exact genomic
-windows, fetches each window from the reference FASTA, one-hot encodes it, and
-writes the result to {cache_dir}/sequences.h5. Training then reads from this
-cache instead of the FASTA on every batch. Cache keys are protein symbols;
-values are [196608, 4] uint8 arrays. Already-cached proteins are skipped.
+One-hot encode every protein window of sequences_protein.bed into an HDF5 cache
+({cache_dir}/sequences.h5) read during training. Cached proteins are skipped.
 
 Usage:
-    python precache_sequences.py --config model/configs/config.yaml
+    python model/precache_sequences.py --config model/configs/config.yaml
 
-    python precache_sequences.py \
+    python model/precache_sequences.py \
         --bed   /path/to/sequences_protein.bed \
         --fasta /path/to/hg38.fa \
         --cache /path/to/cache/

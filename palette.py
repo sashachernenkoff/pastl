@@ -1,29 +1,70 @@
-"""PASTL figure palette — single source of truth for all plot colours.
+"""PASTL plot colours and sizes. Text is 5-7 pt sans-serif, drawn at final print size.
 
-Two switchable palettes:
-  "bold"  → Bold Controlled  (saturated)
-  "muted" → Muted Academic   (desaturated)
-
-MODEL_FILL / MODEL_INK: fixed PASTL (blue) vs. Enformer (rose) pairing, used
-across all model-comparison figures regardless of which palette is active.
-
-HEATMAP_HEX / get_heatmap_cmap(): continuous colormap for heatmaps (GWAS
-consequence-class, PWAS), separate from the categorical palettes.
+  sizes     FS_LABEL, FS_TICK, FS_SMALL, LW, REF_LW, REF_GREY, MARKER
+  models    PASTL, CENTRAL_BIN, ENFORMER
+  features  FEATURE_ORDER, feature_colors()
+  modes     MODE_COLORS, mode_label() (attention modes)
+  tracks    TRACK_GREY (attention tracks)
 """
 from pathlib import Path
 
-# Fixed PASTL vs. Enformer pairing - same across both palettes below.
+# ---------------------------------------------------------------------------
+# Sizes and colours
+# ---------------------------------------------------------------------------
+# Sizes are final (printed) points.
+FS_LABEL = 5          # axis labels
+FS_TICK  = 5          # tick labels, legend text
+FS_SMALL = 5          # in-axes annotations
+LW       = 0.4        # spines, ticks, fit lines
+REF_LW   = 0.25       # reference lines (zero, y = x, chance)
+REF_GREY = "#888888"  # reference lines
+MARKER   = 2.8        # scatter marker area (pt^2) for dense gene clouds
+
+# Model colours
+PASTL       = "#3bbcad"   # teal
+CENTRAL_BIN = "#8ea6f6"   # periwinkle (Central Bin Linear)
+ENFORMER    = "#D1747D"   # rose (Enformer, Enformer Elastic Net)
+MODEL_ALPHA = 0.6         # opacity of model colours on lines and bars
+
+# Regulatory-feature colours: seaborn husl (l = 0.7) over FEATURE_ORDER
+FEATURE_ORDER = ["CDS", "Intron", "PLS", "ELS", "5UTR", "3UTR", "CTCF"]
+
+
+def feature_colors(order=FEATURE_ORDER):
+    """Feature -> RGB colour (husl over len(order) features)."""
+    import seaborn as sns
+    return dict(zip(order, sns.husl_palette(len(order), l=0.7)))
+
+
+# Attention-mode colours: CDS-focused, 3'UTR-focused, Promoter/5'UTR-avoiding
+MODE_COLORS = ["#5F9D70", "#C68867", "#807FAD"]
+MODE_DISPLAY = {"3'UTR-focused": "3UTR-focused", "Promoter/5'UTR-avoiding": "PLS/5UTR-avoiding"}
+
+
+def mode_label(name):
+    """Figure label of an attention mode."""
+    return MODE_DISPLAY.get(name, name)
+
+
+# Attention-track fill
+TRACK_GREY = "#636566"
+
+
+# ---------------------------------------------------------------------------
+# Categorical palettes
+# ---------------------------------------------------------------------------
+# Fixed PASTL vs. Enformer colours
 MODEL_FILL = {
-    "pastl":   "#008080",  # teal
-    "enformer": "#C0392B",  # dusty rose
+    "pastl":   PASTL,
+    "enformer": ENFORMER,
 }
 MODEL_INK = MODEL_FILL  # single-tone bars: fill and outline/ink are the same colour here
 
 PALETTES = {
     "bold": {
-        "cat1": "#008080",   # teal          - primary / PASTL
-        "cat2": "#C0392B",   # brick red     - secondary / Enformer
-        "cat3": "#1B4F72",   # deep blue     - tertiary
+        "cat1": PASTL,       # teal          - primary / PASTL
+        "cat2": ENFORMER,    # rose          - secondary / Enformer
+        "cat3": CENTRAL_BIN, # periwinkle    - tertiary
         "cat4": "#7D3C98",   # purple        - quaternary
         "cat5": "#B9770E",   # amber/ochre   - fifth
         "other": "#5D6D7E",  # slate grey    - background / other
@@ -40,7 +81,6 @@ PALETTES = {
 PALETTE_ORDER = ["cat1", "cat2", "cat3", "cat4", "cat5", "other"]
 
 # Continuous colormap for heatmaps (GWAS consequence-class, PWAS, etc.).
-# Kept separate from the categorical palettes above.
 HEATMAP_HEX = [
     "#F8D76E",  # Pale Yellow/Gold
     "#ECA472",  # Peach/Orange
@@ -58,15 +98,8 @@ GROUP_FILLS = [FILL[k] for k in PALETTE_ORDER]
 
 
 def set_palette(name):
-    """
-    Switch active palette: 'bold' or 'muted'. Call before use_style().
-
-    IMPORTANT: this reassigns the module-level FILL/GROUP_FILLS names.
-    If you did `from palette import FILL`, your local `FILL` will NOT
-    update when you call this - `from x import y` snapshots the
-    reference at import time. Either `import palette as pal` and use
-    `pal.FILL` / `pal.GROUP_FILLS`, or re-import after switching.
-    """
+    """Switch the active palette ('bold' or 'muted'). Reassigns palette.FILL and palette.GROUP_FILLS,
+    so read them through the module, not a `from palette import FILL` copy."""
     global _active, FILL, GROUP_FILLS
     assert name in PALETTES, f"Unknown palette '{name}', choose from {list(PALETTES)}"
     _active = name
@@ -83,29 +116,16 @@ def get_heatmap_cmap(reverse=False):
     return LinearSegmentedColormap.from_list("pastl_heatmap", hexes)
 
 
-BAR_WIDTH = 0.10  # thesis-wide default bar width / height for all bar plots
+BAR_WIDTH = 0.10  # default bar width / height
 
 
 def bar_limits(n):
-    """
-    Equal-padding axis limits for a bar chart with n bars at integer positions.
-
-    Edge padding = half the inter-bar gap, giving the pattern:
-        8.33% | bar | 16.67% | bar | ... | bar | 8.33%   (for n = 6)
-
-    Usage:
-        ax.set_xlim(*palette.bar_limits(n))   # vertical bars
-        ax.set_ylim(*palette.bar_limits(n))   # horizontal bars
-    """
+    """Axis limits for n bars at integer positions, edge padding half the gap between bars."""
     return (-0.5, n - 0.5)
 
 
 def grouped_bar_positions(n_groups, n_bars_per_group, bar_width=BAR_WIDTH, gap=0.03):
-    """
-    Compute x-offsets for grouped/comparison bar charts with SKINNY bars and
-    a small gap between bars within each group.
-    Returns (offsets, bar_width): offsets is a list to add to np.arange(n_groups).
-    """
+    """(offsets, bar_width) for grouped bars; add offsets to np.arange(n_groups)."""
     import numpy as np
     total_width = n_bars_per_group * bar_width + (n_bars_per_group - 1) * gap
     start = -total_width / 2 + bar_width / 2
@@ -114,13 +134,7 @@ def grouped_bar_positions(n_groups, n_bars_per_group, bar_width=BAR_WIDTH, gap=0
 
 
 def square_legend(ax, labels, colors, **kwargs):
-    """
-    Draw a legend with guaranteed square colour swatches. Use this instead of
-    ax.legend() for any bar plot - bar-patch legend handles inherit the
-    bar's own (skinny) aspect ratio and will not become square from
-    legend.handleheight in the style sheet alone, since that only rescales
-    the handle box, not the shape drawn inside it.
-    """
+    """Legend with square colour swatches (bar handles otherwise keep the bars' aspect ratio)."""
     import matplotlib.patches as mpatches
     handles = [mpatches.Rectangle((0, 0), 1, 1, facecolor=c) for c in colors]
     kwargs.setdefault("handlelength", 1.0)
@@ -129,12 +143,7 @@ def square_legend(ax, labels, colors, **kwargs):
 
 
 def use_style():
-    """
-    Apply the PASTL matplotlib style sheet (spines/ticks/fonts/sizing).
-    Does NOT set colours - call set_palette() separately, then apply the
-    category cycle yourself via GROUP_FILLS/FILL, since colour cycling
-    depends on which palette is active at call time.
-    """
+    """Apply the PASTL matplotlib style sheet (spines, ticks, fonts, sizes; no colours)."""
     import matplotlib.pyplot as plt
     import matplotlib as mpl
     plt.style.use(Path(__file__).parent / "pastl.mplstyle")

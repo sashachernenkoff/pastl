@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import random
 import signal
 import sys
 import time
@@ -31,7 +32,7 @@ from utils import count_parameters, ensure_dir
 
 
 # ---------------------------------------------------------------------------
-# Cooperative SIGTERM shutdown (Slurm pre-wall signal)
+# Cooperative SIGTERM shutdown
 # ---------------------------------------------------------------------------
 
 _SHOULD_STOP = False
@@ -131,6 +132,12 @@ def train(cfg: PASTLConfig) -> None:
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
 
+    if cfg.seed is not None:
+        random.seed(cfg.seed)
+        np.random.seed(cfg.seed)
+        torch.manual_seed(cfg.seed)   # seeds CPU and all CUDA devices
+        print(f"Seed: {cfg.seed}")
+
     # TF32 on Hopper
     torch.set_float32_matmul_precision("high")
     torch.backends.cudnn.allow_tf32 = True
@@ -205,7 +212,7 @@ def train(cfg: PASTLConfig) -> None:
         warmup_epochs=cfg.warmup_epochs,
         total_epochs=cfg.epochs,
         min_lr=cfg.min_lr,
-        base_lr=cfg.trunk_lr,   # denominator for the multiplier; head LR scales proportionally
+        base_lr=cfg.trunk_lr,
     )
 
     criterion   = build_criterion()
@@ -326,22 +333,7 @@ def train(cfg: PASTLConfig) -> None:
 
         scheduler.step()
 
-        # Always overwrite latest
-        save_checkpoint(
-            latest_path, model=model, optimizer=optimizer, scheduler=scheduler,
-            epoch=epoch, best_val_loss=best_val_loss, wandb_run_id=run_id,
-            train_losses=train_losses, val_losses=val_losses, val_r2_scores=val_r2_scores,
-        )
-
-        # Save an explicit checkpoint for this specific epoch
-        epoch_path = ckpt_dir / f"epoch_{epoch + 1:03d}.pt"
-        save_checkpoint(
-            epoch_path, model=model, optimizer=optimizer, scheduler=scheduler,
-            epoch=epoch, best_val_loss=best_val_loss, wandb_run_id=run_id,
-            train_losses=train_losses, val_losses=val_losses, val_r2_scores=val_r2_scores,
-        )
-
-        # Save best separately
+        # Save best
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             save_checkpoint(
@@ -351,6 +343,21 @@ def train(cfg: PASTLConfig) -> None:
             )
             wandb.save(str(best_path))
             print(f"    ✓ New best checkpoint saved ({avg_val_loss:.4f})")
+
+        # Always overwrite latest
+        save_checkpoint(
+            latest_path, model=model, optimizer=optimizer, scheduler=scheduler,
+            epoch=epoch, best_val_loss=best_val_loss, wandb_run_id=run_id,
+            train_losses=train_losses, val_losses=val_losses, val_r2_scores=val_r2_scores,
+        )
+
+        # Save epoch checkpoint
+        epoch_path = ckpt_dir / f"epoch_{epoch + 1:03d}.pt"
+        save_checkpoint(
+            epoch_path, model=model, optimizer=optimizer, scheduler=scheduler,
+            epoch=epoch, best_val_loss=best_val_loss, wandb_run_id=run_id,
+            train_losses=train_losses, val_losses=val_losses, val_r2_scores=val_r2_scores,
+        )
 
         # Cooperative shutdown on SIGTERM
         if _SHOULD_STOP:

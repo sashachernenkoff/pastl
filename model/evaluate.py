@@ -1,8 +1,7 @@
 """
 Metric and plotting functions for PASTL evaluation.
 
-Pure functions (no model I/O) live here so they can be imported by
-train.py for in-loop validation as well as run standalone.
+Used by train.py for in-loop validation and the final test evaluation.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from scipy.stats import pearsonr, spearmanr
 from sklearn.metrics import r2_score
 
 # ---------------------------------------------------------------------------
-# Colour palette ("sunset bio")
+# Colour palette
 # ---------------------------------------------------------------------------
 
 SB_COLORS = {

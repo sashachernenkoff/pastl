@@ -1,23 +1,13 @@
 r"""
-FUSION / S-PrediXcan style summary-statistics-based association for PWAS.
+Summary-statistic PWAS (FUSION / S-PrediXcan style): combines each gene's imputation
+weights with GWAS z-scores and an LD reference.
 
-Combines per-gene ElasticNet imputation weights (from train_imputation_models.py)
-with GWAS summary-statistic Z-scores and a genotype-derived LD reference to
-compute a gene-level association Z and p-value for each imputable gene, then
-applies multiple-testing correction. Genes are filtered by cross-validated
-imputation R^2 before testing.
-
-Inputs:
-  {weights_dir}/{gene}_weights.tsv   per-gene non-zero ElasticNet weights
-  cv_performance.tsv                 per-gene CV R^2
-  gwas_sumstats                      parsed GWAS summary stats (TSV, not raw VCF)
-  LD reference                       per-gene genotype matrices or VCFs
-
-Output:
-  {output_dir}/pwas_results.tsv
+Per-allele weights are converted to per-SD weights with the reference genotype SDs,
+and z = sum(w_j * sd_j * z_j) / sqrt(w_sd' R w_sd), with R the LD correlation matrix.
+Genes are filtered by cross-validated imputation R^2 before testing.
 
 Usage:
-  python pwas_association.py \
+  python analysis/pwas/pwas_association.py \
       --weights_dir out/analysis/pwas/models/pastl_250K \
       --cv_performance out/analysis/pwas/models/pastl_250K/cv_performance.tsv \
       --gwas_sumstats /path/to/gwas_sumstats.tsv \
@@ -36,18 +26,13 @@ from scipy.stats import norm
 from statsmodels.stats.multitest import multipletests
 
 def load_gwas_sumstats(path: str) -> pd.DataFrame:
-    """
-    Load GWAS summary stats and construct a variant_id -> Z_gwas mapping.
-    Expects some combination of CHROM, POS, REF, ALT and effect/p-value/se/z-score.
-    Returns a DataFrame indexed by variant_id with columns Z_gwas and variant_id_flipped.
-    """
+    """GWAS z-scores by variant_id (from z, beta/se or beta/p), with allele-flipped IDs."""
     print(f"Loading GWAS sumstats from {path} ...")
     if path.endswith(".vcf") or path.endswith(".vcf.gz"):
         raise ValueError("Please provide a TSV/CSV parsed GWAS summary stats file, not raw VCF.")
 
     df = pd.read_csv(path, sep="\t", low_memory=False)
 
-    # Identify standard columns
     col_map = {}
     for c in df.columns:
         cl = c.lower()
@@ -71,13 +56,10 @@ def load_gwas_sumstats(path: str) -> pd.DataFrame:
 
     df["variant_id"] = chrom + ":" + pos + ":" + ref + ":" + alt
 
-    # Build a second index for allele-flipped matching.
-    # If weight file has chrom:pos:A:B but GWAS has chrom:pos:B:A,
-    # the variant is the same but Z must be negated.
+    # allele-flipped IDs: a match there negates Z
     flipped_id = chrom + ":" + pos + ":" + alt + ":" + ref
     df["variant_id_flipped"] = flipped_id
 
-    # Compute Z
     if "z" in col_map:
         df["Z_gwas"] = pd.to_numeric(df[col_map["z"]], errors="coerce")
     elif "beta" in col_map and "se" in col_map:
@@ -116,12 +98,7 @@ def compute_ld_from_vcf(
     ld_sample_ids: list[str] | None,
     variant_ids: list[str],
 ) -> pd.DataFrame:
-    """
-    Extract dosages for the given variant IDs from per-chromosome
-    tabix-indexed VCFs and return a dosage DataFrame.
-
-    variant_ids are 'chr:pos:ref:alt' strings (1-based pos).
-    """
+    """Dosages of 'chr:pos:ref:alt' variants (1-based) from per-chromosome tabix-indexed VCFs."""
     # Parse variant IDs into per-chromosome lookup
     by_chrom = {}
     for vid in variant_ids:
@@ -206,8 +183,8 @@ def main():
     parser.add_argument("--r2_threshold", type=float, default=0.01, help="R² threshold to filter well-predicted genes (default: 0.01)")
     parser.add_argument("--cv_performance_all", nargs="+", default=None,
                         help="cv_performance.tsv files from ALL model sets. When provided, a gene "
-                             "is included if it passes --r2_threshold in ANY of these files, "
-                             "enforcing a consistent gene universe across models.")
+                             "is included only if it passes --r2_threshold in ALL of these files "
+                             "(intersection), enforcing a consistent gene universe across models.")
     args = parser.parse_args()
 
     if args.ld_vcf_dir is None and args.ld_genotype_dir is None:
@@ -330,13 +307,16 @@ def main():
             })
             continue
 
-        # Extract weight and z-score vectors for the available SNPs
         w = w_df.loc[avail].values
         z_gwas = gwas_z_matched.loc[avail].values
 
         X_ld = ld_geno[list(avail)].astype(float)
         # Impute missing dosages to the column mean
         X_ld = X_ld.fillna(X_ld.mean(axis=0))
+
+        # Per-allele weights -> per-SD weights with the LD reference genotype SDs
+        sd_ld = np.nan_to_num(X_ld.std(axis=0, ddof=0).to_numpy(), nan=0.0)
+        w = w * sd_ld
 
         # Compute correlation matrix (LD)
         Sigma_LD = X_ld.corr().fillna(0).to_numpy(copy=True)
@@ -363,7 +343,7 @@ def main():
 
     res_df = pd.DataFrame(results)
     if not res_df.empty:
-        # Drop genes that failed computation for Bonferroni calculation
+        # Drop genes that failed
         valid_df = res_df.dropna(subset=["p_value"]).copy()
 
         n_tests = len(valid_df)

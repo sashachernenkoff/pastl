@@ -1,18 +1,13 @@
 r"""
-Align CPTAC LUAD RNA-seq and proteomics into matched genes x patients matrices.
-
-Loads Solid Tissue Normal samples from CPTAC-3 LUAD proteomics (GCT, log2 TMT
-ratio) and RNA-seq (per-patient TSVs, TPM), intersects to a common gene and
-patient set, applies log2(TPM+1) to the RNA matrix, and writes rna_aligned_log2.csv
-and prot_aligned.csv. --rna_base_dir optionally reroots the RNA file paths from the
-index, preserving the trailing {uuid_dir}/{filename} structure.
+Align CPTAC LUAD normal-tissue RNA-seq (log2(TPM + 1)) and proteomics into matched
+genes x patients matrices.
 
 Usage:
-  python harmonize_rna_prot.py \
+  python analysis/performance/harmonize_rna_prot.py \
       --gct_paths /path/to/CPTAC_LUAD_discovery_proteome.gct \
                   /path/to/CPTAC_LUAD_confirmatory_proteome.gct \
       --rna_index /path/to/cptac3_rna_index_simple.tsv \
-      --output_dir out/analysis/decomp/
+      --output_dir out/analysis/performance
 """
 import argparse
 import os
@@ -45,12 +40,7 @@ def load_cptac_gct_normals(paths: list[str]) -> pd.DataFrame:
 
 
 def resolve_rna_path(file_path: str, base_dir: str | None) -> str:
-    """Return the resolved file path, optionally rerooting under base_dir.
-
-    When base_dir is given the last two path components (uuid_dir/filename)
-    are preserved and joined to base_dir, replacing whatever root the index
-    was built with.
-    """
+    """File path from the index, rerooted under base_dir (keeping uuid_dir/filename) if given."""
     if base_dir is None:
         return file_path
     p = Path(file_path)
@@ -79,7 +69,7 @@ def load_rna_normals(index_path: str, base_dir: str | None = None) -> pd.DataFra
                          usecols=["gene_name", "tpm_unstranded"])
         df = (df[~df["gene_name"].str.startswith("N_", na=False)]
               .dropna(subset=["gene_name"]))
-        # Collapse duplicates by taking max TPM per gene symbol
+        # duplicate symbols: max TPM
         df = df.groupby("gene_name")["tpm_unstranded"].max()
         df.name = pid
         series.append(df)
@@ -132,7 +122,6 @@ def main():
     print(f"  {rna_out}")
     print(f"  {prot_out}")
 
-    # Report the cross-gene TMT-protein vs RNA correlation as a diagnostic
     rna_med = rna_log.median(axis=1)
     prot_med = prot_matched.median(axis=1)
     valid = ~rna_med.isna() & ~prot_med.isna()

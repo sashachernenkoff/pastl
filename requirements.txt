@@ -4,11 +4,17 @@ torchvision
 pandas
 numpy
 matplotlib
+seaborn
 pyfaidx
 enformer-pytorch==0.8.11
 wandb
 scikit-learn
 scipy
+statsmodels
+h5py
+logomaker
+pycirclize
+pysam
 pyarrow
 pyliftover
 transformers==4.35.2

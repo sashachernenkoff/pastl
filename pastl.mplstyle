@@ -1,12 +1,15 @@
-# PASTL matplotlib style sheet
-# Format rules: 300 DPI, black x/y spines, top/right hidden, no minor ticks,
-# no gridlines, bold title with pad=15, thin spines/ticks, reduced tick
-# label size, skinny/square-legend friendly defaults.
+# PASTL matplotlib style sheet: the manuscript figure specs at final print size.
+# Rules: 300 DPI, black left/bottom spines, top/right hidden, no minor ticks, no gridlines,
+# Helvetica, 5 pt text, 0.4 pt spines and ticks, editable (Type 42) PDF text.
 # NOTE: category colours are NOT set here - palette.py's use_style() applies
 # GROUP_FILLS from whichever palette is active ("bold" or "muted").
 
 figure.dpi         : 300
 savefig.dpi        : 300
+
+# Editable text in PDF/EPS (TrueType, not Type 3)
+pdf.fonttype       : 42
+ps.fonttype        : 42
 
 axes.spines.right  : False
 axes.spines.top    : False
@@ -16,13 +19,18 @@ axes.linewidth      : 0.4
 axes.grid          : False
 
 font.family         : sans-serif
-font.sans-serif     : Arial, Helvetica, DejaVu Sans
-font.size           : 9
+font.sans-serif     : Helvetica, Arial, DejaVu Sans
+font.size           : 5
+mathtext.fontset    : custom   # $q$, $R^2$, 10^x in the text font
+mathtext.rm         : sans
+mathtext.it         : sans:italic
+mathtext.bf         : sans:bold
+mathtext.cal        : sans
 
 axes.titleweight   : normal
 axes.titlepad      : 8.0
-axes.titlesize      : 9
-axes.labelsize      : 9
+axes.titlesize      : 5
+axes.labelsize      : 5
 
 xtick.minor.visible : False
 ytick.minor.visible : False
@@ -31,8 +39,10 @@ xtick.major.width   : 0.4
 ytick.major.width   : 0.4
 xtick.major.size    : 2.5
 ytick.major.size    : 2.5
-xtick.labelsize     : 7.5
-ytick.labelsize     : 7.5
+xtick.major.pad     : 2
+ytick.major.pad     : 2
+xtick.labelsize     : 5
+ytick.labelsize     : 5
 
 lines.linewidth      : 1.1
 
@@ -43,6 +53,6 @@ patch.edgecolor      : none
 scatter.edgecolors   : black
 
 legend.frameon       : False
-legend.fontsize      : 8
+legend.fontsize      : 5
 legend.handleheight  : 1.0
 legend.handlelength  : 1.0

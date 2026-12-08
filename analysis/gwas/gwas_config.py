@@ -1,6 +1,5 @@
 """
-Shared configuration for the GWAS LUAD variant-effect analysis: VEP consequence
-grouping, GWAS significance threshold, palette bindings, and axis styling.
+GWAS analysis settings: VEP consequence classes, significance threshold and plot colours.
 """
 import sys
 from pathlib import Path

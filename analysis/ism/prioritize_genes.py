@@ -1,25 +1,10 @@
 r"""
-Identify top-100 PASTL-improved and 50 control genes for ISM analysis.
-
-Loads test-set predictions from both models, computes per-gene squared error,
-and ranks by SE improvement (SE_enformer - SE_pastl). The top 100 genes with
-the largest improvement form the "improved" group; 50 genes with near-zero
-improvement (smallest |SE_enformer - SE_pastl|) form the "control" group.
-
-Inputs:
-  PASTL:  {predictions_dir}/{run}_{ckpt}/predictions.pkl
-              columns: protein_id, true_label, prediction
-  Enformer: {predictions_dir}/enformer/predictions.pkl
-              columns: protein_id, true_label, prediction  (ElasticNet on embeddings)
-
-Output:
-  {output_dir}/priority_genes.tsv
-    Columns: symbol, true_label, pastl_pred, enformer_pred,
-             pastl_se, enformer_se, se_improvement, group
+Select the ISM genes: the 100 test genes where PASTL most improves on the Enformer
+Elastic Net (SE_enformer - SE_pastl) and 50 control genes with the smallest |difference|.
 
 Usage:
-  python prioritize_genes.py \
-      --pastl_pkl out/predictions/s5fo3aak_best/predictions.pkl \
+  python analysis/ism/prioritize_genes.py \
+      --pastl_pkl out/predictions/<run_id>_best/predictions.pkl \
       --enformer_pkl out/predictions/enformer/predictions.pkl \
       --output_dir out/analysis/ism
 """
@@ -60,8 +45,7 @@ def prioritize_genes(pastl_pkl, enformer_pkl, n_improved, n_control, output_dir)
     improved = df.head(n_improved).copy()
     improved["group"] = "improved"
 
-    # Control: genes where both models perform equivalently (smallest |se_improvement|).
-    # Draw only from genes not already in the improved set.
+    # Control: smallest |se_improvement| among the remaining genes
     remaining = df.iloc[n_improved:].copy()
     abs_impr = remaining["se_improvement"].abs()
     control = remaining.loc[abs_impr.nsmallest(n_control).index].copy()

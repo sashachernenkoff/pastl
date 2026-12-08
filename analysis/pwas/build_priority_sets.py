@@ -1,27 +1,13 @@
 r"""
-Build residualized-score priority SNV sets for PWAS analysis.
+Rank GWAS variants by distance-corrected effect and write the PWAS priority sets.
 
-Loads GWAS variant scores from PASTL and Enformer, deduplicates by variant
-(keeping the max absolute-score row per variant), residualizes absolute score
-against log10(distance_to_TSS + 1) via OLS, and saves ranked priority sets
-at three thresholds plus an unfiltered baseline.
-
-Inputs:
-  PASTL:  {pastl_gwas}   — columns include DELTA_Z, TSS, TARGET_SYMBOL, P_VALUE
-  Enformer: {enformer_gwas} — same format but LOG2FC instead of DELTA_Z
-
-Outputs (per model, under --output_dir):
-  pastl_all_variants.tsv         full deduplicated set
-  pastl_top250K.tsv              top 250,000 by residualized score
-  pastl_top500K.tsv              top 500,000
-  pastl_top1M.tsv                top 1,000,000
-  enformer_all_variants.tsv
-  enformer_top{N}.tsv             same thresholds
-  build_priority_sets.log         duplicate of stdout
+Per model, keeps one row per variant (max |score|), residualizes |score| on
+log10(distance to TSS + 1), and writes the full ranking and the top 250K, 500K
+and 1M variants.
 
 Usage:
-  python build_priority_sets.py \
-      --pastl_gwas out/predictions/s5fo3aak_best/variants/gwas.tsv \
+  python analysis/pwas/build_priority_sets.py \
+      --pastl_gwas out/predictions/<run_id>_best/variants/gwas.tsv \
       --enformer_gwas out/predictions/enformer/variants/gwas.tsv \
       --output_dir out/analysis/pwas/priority_snvs/
 """
@@ -63,8 +49,7 @@ def load_and_dedup(path: str, score_col: str, abs_col: str) -> pd.DataFrame:
 
     df[abs_col] = df[score_col].abs()
 
-    # Deduplicate by variant: keep the row with the highest abs score per variant.
-    # Tie-breaking is stable (first occurrence wins after sort).
+    # one row per variant: highest |score| (ties: first occurrence)
     df = (
         df.sort_values(abs_col, ascending=False)
         .drop_duplicates(subset=VARIANT_KEY, keep="first")
@@ -136,7 +121,6 @@ def process_model(
     out_cols = VARIANT_KEY + ["residualized_score", abs_col, "distance_to_tss", "TARGET_SYMBOL", "P_VALUE"]
     rename_map = {abs_col: "raw_score", "TARGET_SYMBOL": "gene_symbol"}
 
-    # Save full baseline.
     all_path = out_dir / f"{prefix}_all_variants.tsv"
     df_ranked[out_cols].rename(columns=rename_map).to_csv(all_path, sep="\t", index=False)
     _log(f"\n  [all] {len(df_ranked):,} variants  dist: {dist_summary(df_ranked)}", log_fh)
@@ -146,7 +130,6 @@ def process_model(
     _log(f"  [all] GWAS hits: {n_all_hits:,} / {total_n:,}  (rate={baseline_rate:.4e})", log_fh)
     _log(f"  -> {all_path}", log_fh)
 
-    # Save threshold sets.
     for n, label in zip(THRESHOLDS, THRESHOLD_LABELS):
         subset = df_ranked.head(n)
         if len(subset) == 0:

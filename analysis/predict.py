@@ -52,11 +52,9 @@ def predict_loader(cfg, ds, indices, batch_size, mode):
     )
 
 def extract_enformer(cfg, ds, batch_size, output_dir):
-    """
-    Extract Enformer 3072-dim embeddings (central bin only).
-    """
+    """Pooled Enformer embeddings per gene (central 3 bins and gene mask)."""
     from enformer_pytorch import Enformer
-    # Monkey-patch to fix compatibility with newer transformers versions (e.g. 5.14+)
+    # Compatibility with transformers versions that expect all_tied_weights_keys
     if not hasattr(Enformer, 'all_tied_weights_keys'):
         Enformer.all_tied_weights_keys = property(lambda self: {})
     
@@ -92,7 +90,6 @@ def extract_enformer(cfg, ds, batch_size, output_dir):
                 all_ids.extend(batch['prots'])
                 all_labels.extend(label)
                 
-                # Pre-calculate BOTH pooling strategies to save 110GB of disk space
                 
                 # Strategy 1: Central 3 bins
                 center_idx = embeddings.shape[1] // 2
@@ -105,7 +102,7 @@ def extract_enformer(cfg, ds, batch_size, output_dir):
                     pool_mask = (embeddings * mask).sum(dim=1) / (mask.sum(dim=1) + 1e-8)
                     all_embeddings_mask.extend(pool_mask.cpu().numpy())
                 else:
-                    # If mask is disabled or missing, just pad with zeros
+                    # No mask: zeros
                     all_embeddings_mask.extend(np.zeros_like(pool_3bin))
 
         df = pd.DataFrame({
@@ -138,9 +135,7 @@ def _run_model_on_indices(model, cfg, ds, indices, batch_size, device, split_lab
     return all_ids, all_labels, all_preds, all_splits
 
 def predict_pastl(cfg, checkpoint, ds, batch_size, output_dir):
-    """
-    Run the fine-tuned PASTL model on the test split.
-    """
+    """PASTL predictions on the test split."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Loading PASTL checkpoint: {checkpoint} on {device}")
 
@@ -172,10 +167,7 @@ def predict_pastl(cfg, checkpoint, ds, batch_size, output_dir):
     print(f"Test Pearson r: {pearson:.4f}")
 
 def predict_pastl_all(cfg, checkpoint, ds, batch_size, output_dir):
-    """
-    Run the fine-tuned PASTL model on all splits (train, valid, test)
-    and save to predictions_all.pkl.
-    """
+    """PASTL predictions on all splits (predictions_all.pkl)."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Loading PASTL checkpoint: {checkpoint} on {device}")
 

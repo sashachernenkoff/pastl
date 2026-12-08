@@ -101,6 +101,7 @@ class PASTLConfig:
     max_workers:       int  = 7
     compile_model:     bool = True
     use_checkpointing: bool = True
+    seed:              Optional[int] = None   # None = unseeded
 
     # --- Logging ---
     wandb_project:  str           = "pastl-finetune"
@@ -126,11 +127,7 @@ def _coerce(value, default):
 
 
 def load_config(config_path: Optional[str] = None, **overrides) -> PASTLConfig:
-    """
-    Build a PASTLConfig, optionally loading a YAML file and applying CLI overrides.
-
-    Priority (highest first): CLI overrides > YAML values > dataclass defaults.
-    """
+    """PASTLConfig from the defaults, a YAML file and CLI overrides (highest priority last)."""
     cfg = PASTLConfig()
     defaults = {f.name: f.default for f in dataclasses.fields(cfg)}
 
@@ -192,6 +189,8 @@ def parse_args() -> PASTLConfig:
     parser.add_argument("--max_workers", type=int, default=None)
     parser.add_argument("--compile_model", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable or disable torch.compile()")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="RNG seed for python, numpy and torch (default: unseeded)")
 
     # Logging
     parser.add_argument("--wandb_project",  type=str, default=None)

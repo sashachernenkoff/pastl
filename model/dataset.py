@@ -171,14 +171,7 @@ class CPTACDataset(Dataset):
 
 
 def build_collate_fn(dataset, use_gene_mask=False, mode='train'):
-    """
-    Returns a collate function for DataLoader.
-
-    Args:
-        dataset:       The CPTACDataset instance.
-        use_gene_mask: If True, compute and include the gene-body mask in the batch.
-        mode:          'train', 'val', or 'test' (reserved for future use).
-    """
+    """DataLoader collate function; adds the gene-body mask with use_gene_mask."""
     def collate_fn(batch):
         dnas, labels, masks, prots = [], [], [], []
 

@@ -15,8 +15,6 @@ def test_single_batch_forward_backward():
     """Smoke test to ensure the model can process a batch and backpropagate."""
     cfg = PASTLConfig()
     
-    # We don't need a GPU for a quick smoke test if we just want to test shapes
-    # but we can let it run on GPU if available.
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     model = PASTLFinetune(cfg).to(device)

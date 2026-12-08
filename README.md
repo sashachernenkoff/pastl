@@ -1,217 +1,249 @@
-# <img src="figures/pastl_logo.png" alt="PASTL logo" height="100"><br>PASTL: Protein Abundance from Sequence via Transfer Learning
+# <img src="figures/pastl_logo.png" alt="PASTL logo" height="100"><br>PASTL: Protein Abundance prediction from Sequence via Transfer Learning
 
-PASTL fine-tunes the genomic foundation model [Enformer](https://www.nature.com/articles/s41592-021-01252-x)
-to predict steady-state protein abundance directly from DNA sequence. Enformer is pretrained
-on transcriptional readouts. Retargeting it to protein abundance changes what it learns. The
-fine-tuned model becomes more sensitive to post-transcriptional regulatory sequence in the
-coding sequence and 3′ UTR, while keeping its sensitivity at the promoter. Its variant scores
-then act as a complementary functional prior for proteome-wide association testing.
+PASTL finetunes the pretrained genomic model [Enformer](https://www.nature.com/articles/s41592-021-01252-x)
+with a biologically gated spatial attention head to predict relative protein levels in
+normal-adjacent lung tissue from genomic sequence. Sequence-to-function models learn
+functional genomics readouts of chromatin and transcription, which explain only part of
+protein variation. PASTL asks whether changing the molecular phenotype used for supervision
+redirects a pretrained genomic model towards a different layer of regulation.
 
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
 
-> **Manuscript in preparation.** Chernenkoff, S., Enoma, D., Weeraman, J. & Long, Q.
-> *Transfer learning reveals post-transcriptional sequence determinants of protein abundance* (2026).
+> **Manuscript in preparation.** Chernenkoff, S., Kemogne Kamdoum, A. G., Weeraman, J. & Long, Q.
+> *Transfer learning reveals post-transcriptional sequence determinants of protein level* (2026).
 
-## Background
+## Summary
 
-Proteins are the functional output of the genome. Their steady-state abundance is set by
-transcription and by post-transcriptional control of mRNA stability, translation and protein
-turnover. Sequence-to-expression models such as Enformer predict mRNA well, but mRNA explains
-only part of the variation in protein. Three considerations shape PASTL:
+- PASTL predicts held-out protein levels from sequence alone and captures regulatory signal
+  absent from pretrained Enformer embeddings, with its largest advantage where mRNA is
+  poorly correlated with protein.
+- At matched distance from the transcription start site (TSS), its attention favours coding
+  sequence and the 3′UTR over promoter-like elements.
+- Relative to Enformer, PASTL keeps its mutational sensitivity at the TSS and is 2.3-fold
+  more sensitive in the 3′UTR, at RNA-binding protein (RBP) motifs, microRNA target sites
+  and polyadenylation signals.
+- Used as a variant prior for a lung adenocarcinoma (LUAD) proteome-wide association study
+  (PWAS), PASTL detects associations missed by Enformer-prioritized variants, including
+  *CTSH*, where patient RNA-seq supports a post-transcriptional mechanism.
 
-- **Chaining compounds error.** A DNA → RNA → protein pipeline multiplies the error of each
-  stage. It also cannot expose sequence features that act after transcription. Mapping
-  directly from sequence to protein makes those features visible to the model.
-- **Sparse labels defeat training from scratch.** Protein abundance gives one scalar per gene.
-  Collapsing a 196,608 bp input to a single number on ~10,000 examples overfits and discards
-  the spatial structure that regulatory inference depends on.
-- **Transfer learning resolves the tension.** Enformer's pretrained spatial embeddings
-  (896 bins × 3,072 features at 128 bp resolution) supply regulatory resolution that the label
-  set could never support on its own. The new task only has to learn how to weight and
-  aggregate that representation.
-
-> **Note on data.** This repository contains code and lightweight reference files
-> only. The proteomics labels (CPTAC), reference genome, GTEx/GENCODE annotations,
-> GWAS/QTL summary statistics, and trained checkpoints are **not** included. Several
-> are large and/or under controlled access. All input and output locations are
-> passed explicitly as command-line arguments so the pipeline can be pointed at
-> local data directories.
+> **Note on data.** This repository contains code and lightweight reference files only. The
+> proteomics and RNA-seq data (CPTAC), germline genotypes, reference genome, GTEx and GENCODE
+> annotations, GWAS and QTL summary statistics, and trained checkpoints are **not** included.
+> Several are large or under controlled access. Every input and output location is passed as
+> a command-line argument, so the pipeline can be pointed at local data directories.
 
 ## Method overview
 
-<img src="figures/architecture.png" alt="PASTL architecture" width="380"><br>
-<em><b>PASTL retargets Enformer to a scalar protein abundance prediction through a
-biologically gated spatial aggregation head.</b> A one-hot 196,608 bp sequence centred on
-the transcription start site (TSS) passes through the Enformer trunk. The convolution tower
-stays frozen, and the transformer blocks and final pointwise convolution are fine-tuned. The
-resulting 896 × 3,072 embedding passes through a feature bottleneck (3,072 → 256). An
-attention MLP scores every 128 bp bin, and a gene-locus mask restricts the softmax to bins in
-the target gene body. The weighted sum of bins feeds a linear head that predicts cohort-mean
-protein abundance.</em>
+<img src="figures/architecture.png" alt="PASTL architecture" width="260"><br>
+<em><b>PASTL finetunes Enformer with a biologically gated spatial attention head to predict a
+single protein value per gene.</b> A 196,608 bp window centred on the CAGE-refined TSS passes
+through the Enformer trunk, whose transformer blocks and final pointwise convolution are
+finetuned. The 896 bin × 3,072 channel embeddings pass through a pointwise feature bottleneck
+(3,072 → 256). An attention MLP scores every bin, and a gene-locus mask restricts the softmax
+to the bins spanning the target transcript. The attention-weighted sum feeds a linear head
+that predicts cohort-mean relative protein level.</em>
 
-- **Task.** Predict per-protein mean log2 abundance (z-scored) across CPTAC LUAD
-  normal-adjacent tissue from a 196,608 bp window centred on the CAGE-refined TSS of the
-  dominant lung isoform (10,100 proteins).
-- **Backbone.** Pretrained Enformer (`EleutherAI/enformer-official-rough`), mapping one-hot DNA
-  `[B, 196608, 4]` to embeddings `[B, 896, 3072]`.
-- **Training.** Staged unfreezing: the head trains alone for 10 epochs (803K parameters),
-  then the transformer and final convolution blocks are unfrozen (180M trainable parameters).
-  AdamW with a trunk learning rate 15× below the head and cosine decay, bfloat16 autocast and
-  activation checkpointing, trained on a single A100 GPU.
-- **Comparators.** *Enformer Elastic Net*, an elastic net on frozen Enformer embeddings, and
-  *Central Bin Linear*, a linear readout of the single TSS bin.
-- **Splits.** Enformer's own train/validation/test genomic intervals are inherited directly
-  (8,429 / 745 / 926 proteins). Proteins whose window spans two splits are removed to prevent
-  leakage.
+- **Why this design.** Each component addresses a constraint of learning from one protein
+  value per gene. The bottleneck, with strong dropout (0.6) and gradient clipping, limits the
+  effective number of parameters against ~8,400 training genes. The attention head decides how
+  much weight each bin receives, and the gene-locus mask keeps it on the target transcript
+  rather than neighbouring genes or intergenic sequence. The convolutional tower that
+  recognizes local motifs stays frozen, so PASTL learns how motifs contribute to protein level
+  without relearning the motifs themselves.
+- **Target.** The cohort-mean log2 TMT ratio of each protein across 214 CPTAC-3 LUAD
+  normal-adjacent tissue samples, standardized with training-gene statistics. Each value is a
+  ratio to a shared reference pool, so the target is relative, not absolute, abundance.
+- **Splits.** Genes inherit Enformer's published train/validation/test intervals (8,429 / 745 /
+  926 genes). Genes whose output region spans intervals from two splits are removed.
+- **Training.** AdamW (weight decay 0.01, effective batch 64). The head trains alone for 10
+  epochs, then the transformer blocks and final convolution are unfrozen, with learning rates
+  of 1.5 × 10⁻⁵ (head) and 10⁻⁶ (trunk), 5-epoch warmup and cosine decay, for 50 epochs.
+- **Comparators.** The *Enformer Elastic Net* fits an elastic net to pretrained Enformer
+  embeddings mean-pooled over the gene-locus mask. The *Central Bin Linear* model maps the TSS
+  bin embedding to the target with one linear layer, trained like PASTL.
 
 ## Results
 
-### Protein abundance is predictable from DNA sequence alone
+### PASTL predicts protein levels from sequence alone
 
-<img src="figures/accuracy.png" alt="Prediction accuracy" width="420"><br>
-<em><b>PASTL predicts held-out protein abundance from sequence alone, with improved accuracy
-over both comparators.</b> Observed versus predicted z-scored protein abundance on the
-held-out test set (n = 926 genes) for PASTL (R² = 0.193, r = 0.440), Central Bin Linear
-(R² = 0.164, r = 0.413) and Enformer Elastic Net (R² = 0.172, r = 0.416). Grey lines are
-least-squares fits.</em>
+<img src="figures/accuracy.png" alt="Prediction accuracy" width="360"><br>
+<em><b>PASTL predicts held-out protein levels from genomic sequence alone.</b> Observed versus
+predicted protein targets on the held-out test set (n = 926 genes) for PASTL (r = 0.44),
+the Enformer Elastic Net (r = 0.42) and the Central Bin Linear (r = 0.41).
+Grey lines are least-squares fits. PASTL was the most accurate, but the differences were not
+significant (P ≥ 0.16, BH-adjusted).</em>
 
-### Fine-tuning captures signal that frozen representations do not
+### PASTL's advantage concentrates where protein level is less proportional to mRNA
 
-<img src="figures/unique_signal.png" alt="Unique signal" width="420"><br>
-<em><b>PASTL's predictions carry protein-abundance signal that is not encoded in frozen
-Enformer representations.</b> Left: protein abundance against PASTL predictions, each after
-regressing out the Enformer Elastic Net predictions (R² = 0.029, r = 0.169). Right: the
-reverse conditioning (R² = 0.004, r = 0.067). PASTL retains unique explanatory signal, so the
-fine-tuned model is not a noisier copy of the frozen one.</em>
+<img src="figures/rna_protein_trend.png" alt="Accuracy against RNA-protein R²" width="340"><br>
+<em><b>PASTL outperforms the Enformer Elastic Net where RNA-protein concordance is low to
+moderate.</b> Top: model errors relative to predicting the mean (SE<sub>norm</sub>), as LOWESS
+fits with bootstrap 95% bands for each model, against the per-gene RNA-protein R² percentile. Bottom: the
+paired contrast ΔSE<sub>norm</sub> (positive means PASTL is better). HC3 trend P = 0.011,
+adjusted for target magnitude.</em>
 
-PASTL's advantage is largest for genes whose protein abundance is only weakly to moderately
-predicted by their mRNA levels (abundance-adjusted trend P = 0.011). This is where
-transcription-optimized representations are expected to fall short.
+### Protein supervision captures signal absent from the pretrained Enformer embeddings
 
-### Learned attention prefers coding sequence and avoids promoter-like elements
+After conditioning on the Enformer Elastic Net predictions, PASTL predictions keep a partial
+correlation of r = 0.17 with the target (95% CI 0.10-0.24), while the Enformer Elastic Net keeps
+only r = 0.07 after conditioning on PASTL (95% CI −0.01 to 0.14). PASTL predictions also
+correlate with protein level (r = 0.44) but not with mRNA level (r = −0.03), so PASTL captures
+protein-level information that is not inferred from mRNA abundance.
 
-<img src="figures/attention_features.png" alt="Attention preference by genomic feature" width="420"><br>
-<em><b>At matched distance from the TSS, PASTL's attention prefers coding sequence and avoids
-promoter-like sequence, and genes fall into three attention modes.</b> Top: attention
-preference by genomic feature, as Cohen's d of log attention weight (feature vs. non-feature
-bins) computed within ~1 kb strata of distance to the TSS (n = 9,204 genes). Median d: CDS
-+0.76, 3′ UTR +0.19, ELS +0.09, intron −0.56, 5′ UTR −0.93, CTCF −0.94, PLS −1.32. Bottom:
-each row is one gene, grouped by hierarchical clustering into CDS-focused, 3′ UTR-focused and
-promoter/5′ UTR-avoiding modes. Attention favours sequence retained in mature mRNA over
-sequence spliced out. GENCODE features: CDS, intron, 5′ UTR, 3′ UTR. ENCODE cCREs: PLS
-(promoter-like), ELS (enhancer-like), CTCF-bound.</em>
+### At matched distances, PASTL attention favours coding sequence and the 3′UTR over promoter-like elements
 
-### Fine-tuning shifts mutational sensitivity to the CDS and 3′ UTR
+<img src="figures/attention_features.png" alt="Attention preference by genomic feature" width="400"><br>
+<em><b>Attention prefers sequence retained in mature mRNA, and genes fall into three attention
+modes.</b> Top: attention preference by feature, as Cohen's d of log attention for feature
+versus non-feature bins within ~1 kb strata of distance to the TSS (n = 9,204 genes). Median d:
+CDS +0.75, 3′UTR +0.19, ELS +0.09, intron −0.56, 5′UTR −0.92, CTCF −0.94, PLS −1.31. Bottom:
+each row is one gene's distance-matched d, clustered into CDS-focused, 3′UTR-focused and
+promoter/5′UTR-avoiding modes. GENCODE features: CDS, intron, 5′UTR, 3′UTR. ENCODE cCREs:
+PLS (promoter-like), ELS (enhancer-like), CTCF-bound.</em>
 
-Every single-nucleotide substitution was scored by in silico saturation mutagenesis (ISM) in
-the TSS ±2 kb window, 5′ UTR, CDS and 3′ UTR of 150 held-out test genes. Each model's effects
-are expressed in standard deviations (SD) of its own predictions, so the two models can be
-compared directly.
+<img src="figures/attention_examples.png" alt="Attention examples per mode" width="360"><br>
+<em><b>One representative gene per attention mode.</b> <i>COL1A2</i> (CDS-focused), <i>ELN</i>
+(3′UTR-focused) and <i>EEF1B2</i> (promoter/5′UTR-avoiding). Grey bars show attention as a
+percentage of the total over the 115 kb output window; the lane below shows annotated
+features.</em>
 
-<img src="figures/ism_regions.png" alt="ISM sensitivity by region" width="720"><br>
-<em><b>PASTL matches Enformer's mutational sensitivity at the TSS and exceeds it in the CDS
-and 3′ UTR.</b> Left: per-gene mean effect per substitution, PASTL against Enformer, for each
-region (grey points are genes from the other regions). PASTL has the larger effect in 57% of
-genes at the TSS ±2 kb (P = 0.02), 72% in the CDS (P = 1.1 × 10⁻⁶) and 90% in the 3′ UTR
-(P = 3.9 × 10⁻¹⁴; paired Wilcoxon), with median PASTL/Enformer ratios of 1.1, 1.6 and 2.3.
-Right: share of each region's dominant positions that are PASTL-dominant, with the bootstrap
-distribution (shaded), estimate (dot) and 95% CI (line). In the 3′ UTR, 89% of dominant
-positions are PASTL-dominant.</em>
+### PASTL gains sensitivity to 3′UTR regulatory motifs while keeping Enformer's sensitivity at the TSS
 
-<img src="figures/ism_motifs.png" alt="ISM sensitivity at regulatory motifs" width="720"><br>
-<em><b>The gain extends to post-transcriptional regulatory motifs in the 3′ UTR.</b> As above,
-for 3′ UTR bases inside RNA-binding protein (RBP) motifs (ATtRACT), predicted miRNA target
-sites (TargetScan) and polyadenylation signals (PAS). PASTL has the larger effect in 89%,
-88% and 79% of genes (P = 4.5 × 10⁻¹⁴, 1.7 × 10⁻⁸ and 3.3 × 10⁻⁷), with median
-PASTL/Enformer ratios of 2.1, 2.3 and 2.4. Right: 90%, 89% and 80% of dominant motif
-positions are PASTL-dominant.</em>
+Every single-nucleotide substitution in the TSS ± 2 kb window, 5′UTR, CDS and 3′UTR of 150
+test genes was scored by in silico saturation mutagenesis (ISM) with PASTL and base Enformer.
+Each model's effects are scaled by the SD of its reference predictions, so the two models can
+be compared directly.
 
-<img src="figures/ism_lypd3.png" alt="LYPD3 3′ UTR ISM track" width="900"><br>
-<em><b>In the LYPD3 3′ UTR, PASTL's sensitivity concentrates at a miRNA target site, an RBP
-motif and a polyadenylation signal, where Enformer's effects are minimal.</b> Top: reference
-sequence, with letter height equal to the mean PASTL effect of the three substitutions at
-each base. Boxes mark a miR-28-5p/miR-708-5p target site (GTGAGCT), an HNRNPA1 motif
-(GAGGGCAGGG), and a polyadenylation signal (AATAAA) next to an ELAVL1/ELAVL4 motif. Middle:
-effect of each substitution for PASTL and for Enformer on a shared axis, coloured by the
-substituted base. Bottom: RBP, miRNA and PAS sites. Every base in the miRNA and HNRNPA1 boxes
-is PASTL-dominant.</em>
+<img src="figures/ism_regions.png" alt="ISM sensitivity by region" width="360"><br>
+<em><b>PASTL keeps Enformer's sensitivity at the TSS and gains in the CDS and 3′UTR.</b>
+Per-gene mean effect per substitution, PASTL against Enformer, by region (grey points are
+genes from the other regions; BH-adjusted paired Wilcoxon P). PASTL's effect is 1.6-fold
+larger in the CDS (72% of genes) and 2.3-fold larger in the 3′UTR (90% of genes), and
+Enformer is more sensitive in the 5′UTR.</em>
 
-PASTL also preserves the transcriptional variant sensitivity it inherits from pretraining.
-On SuSiE fine-mapped GTEx lung QTLs, its zero-shot AUROC is 0.767 for eQTLs and 0.702 for
-sQTLs (Enformer: 0.745 and 0.707).
+<img src="figures/ism_motifs.png" alt="ISM sensitivity at regulatory motifs" width="360"><br>
+<em><b>The gain extends to post-transcriptional regulatory motifs in the 3′UTR.</b> As above,
+for 3′UTR bases in RNA-binding protein (RBP) motifs (ATtRACT), predicted miRNA target sites
+(TargetScan) and polyadenylation signals (PAS). PASTL's effect is 2.1- to 2.4-fold larger and
+exceeds Enformer's in 79-89% of genes.</em>
 
-### PASTL variant scores are a complementary prior for proteome-wide association
+<img src="figures/ism_lypd3.png" alt="LYPD3 3′UTR ISM" width="900"><br>
+<img src="figures/ism_celf1.png" alt="CELF1 3′UTR ISM" width="900"><br>
+<em><b>PASTL's sensitivity concentrates at 3′UTR regulatory sites where Enformer's effects are
+minimal.</b> 3′UTR windows of <i>LYPD3</i> and <i>CELF1</i>, 5′→3′ on the transcript strand.
+Top: reference sequence, with letter height equal to the mean PASTL effect at each base, and
+boxes at selected motif sites. Middle: effect of each substitution for PASTL and Enformer,
+coloured by the substituted base. Bottom: RBP, miRNA and PAS sites at PASTL-dominant
+positions. In <i>LYPD3</i>, every base of a miR-28-5p/miR-708-5p target site and an HNRNPA1
+motif is PASTL-dominant.</em>
 
-Variants were ranked by each model's distance-corrected effect, and the top 250K, 500K and
-1M variants formed each model's prioritized set (2.8M variants scored). PASTL's prioritized
-variants fall more often in the gene body of the target transcript (37%, 35% and 29% vs.
-31%, 25% and 21% for Enformer).
+On fine-mapped GTEx v10 lung QTLs, PASTL keeps the transcriptional sensitivity learned during
+pretraining (zero-shot AUROC 0.767 vs 0.745 for Enformer on eQTLs, 0.702 vs 0.707 on sQTLs).
 
-<img src="figures/pwas_hits.png" alt="PWAS prioritization and hits" width="560"><br>
-<em><b>PASTL prioritizes different risk variants from Enformer, and PWAS restricted to
-PASTL-prioritized variants detects four protein-level associations that no other analysis
-detects.</b> Top: genome-wide significant variants from a lung adenocarcinoma GWAS (976
-variants, P &lt; 5 × 10⁻⁸) in each prioritized set, split into PASTL-only, shared and
-Enformer-only. Bottom: genes significant (FDR q &lt; 0.05) in at least one PWAS condition.
+### PASTL variant scores act as an additive functional prior for proteome-wide association
+
+LUAD GWAS variants (McKay et al. 2017; 2.8 million after deduplication) were ranked by each
+model's distance-corrected effect, and the top 250K, 500K and 1M variants were used to train
+per-gene protein imputation models for a proteome-wide association study (PWAS). 29-37% of
+PASTL's top-ranked variants fall in the gene body of the target transcript, compared with
+21-31% for Enformer.
+
+<img src="figures/pwas_circos.png" alt="PWAS circos" width="520"><br>
+<em><b>Genome-wide view of the PWAS under each prioritization.</b> From outside to inside, the
+250K, 500K and 1M sets, showing −log10 P of each tested gene under PASTL (teal) and Enformer
+(red) prioritization. Dashed lines are each ring's FDR threshold, the red marks on the inner
+ring are the GWAS loci, and significant genes are labelled.</em>
+
+<img src="figures/pwas_hits.png" alt="PWAS hits" width="480"><br>
+<em><b>PWAS on PASTL-prioritized variants detects four protein-level associations that the
+other variant sets miss.</b> Genes significant (FDR q &lt; 0.05) under at least one condition.
 Dot area scales with −log10 q for the PWAS on all variants (grey) and on each prioritized set
-(teal, PASTL; red, Enformer). CTSH, IL18, MAPT and NUDT5 are detected only under PASTL
-prioritization. Annotation rows mark genes within 500 kb of a GWAS locus, lung cancer genes in
-the GWAS Catalog, DrugBank targets, and the cross-validated R² of each gene's imputation
-model.</em>
+(teal, PASTL; red, Enformer). <i>CTSH</i>, <i>IL18</i>, <i>MAPT</i> and <i>NUDT5</i> are
+significant only under PASTL prioritization. Annotation rows mark genes whose TSS is within
+500 kb of a GWAS locus, lung cancer genes in the GWAS Catalog, DrugBank targets, and the
+median cross-validated R² of each gene's imputation model.</em>
 
-<img src="figures/pwas_circos.png" alt="PWAS circos" width="560"><br>
-<em><b>Genome-wide view of the PWAS under each prioritization.</b> The three rings are the
-250K, 500K and 1M prioritized sets (outermost first), each showing −log10 p of every tested
-gene under PASTL (teal) and Enformer (red) prioritization. Dashed lines mark each ring's FDR
-threshold (q &lt; 0.05). Red marks on the inner track are lung adenocarcinoma GWAS loci.
-Significant genes are labelled. PWAS weights are per-gene elastic net models trained on CPTAC
-LUAD germline genotypes and protein abundance, combined with GWAS summary statistics.</em>
+<img src="figures/variant_overlap.png" alt="Overlap of prioritized significant variants" width="480"><br>
+<em><b>The two models prioritize complementary GWAS variants.</b> Genome-wide significant
+variants (976 with P &lt; 5 × 10⁻⁸) in each prioritized set: only PASTL (teal), both models,
+and only Enformer (red).</em>
+
+### PASTL reveals a post-transcriptional mechanism at the *CTSH* locus
+
+<img src="figures/ctsh_mechanism.png" alt="CTSH mechanism" width="900"><br>
+<em><b>Proposed mechanism linking the splice-region variant rs12148472 to LUAD risk.</b> The
+variant sits at position +4 of the <i>CTSH</i> intron 2 splice donor and carries 72% of the
+250K PWAS z. Its C allele raises inclusion of an exon that targets <i>CTSH</i> transcripts for
+nonsense-mediated decay (NMD), lowering mature mRNA and protein. Edges are coloured by type of
+evidence, and dashed edges need experimental confirmation. The association is independent of
+the nearby 15q25 <i>CHRNA5</i> GWAS signal.</em>
+
+<img src="figures/ctsh_ism.png" alt="CTSH window ISM" width="480"><br>
+<em><b>PASTL's most sensitive bases in the <i>CTSH</i> input window sit at the variant.</b>
+ISM across the 196,608 bp window as the maximum effect per 500 bp, in SDs of each model's
+reference predictions (PASTL up, Enformer down),
+below the <i>CTSH</i> exons and the PASTL 250K imputation weights (size and shade show the
+share of the PWAS z; the star is rs12148472). Bottom: every PASTL substitution in a 55 bp
+window around the variant, coloured by the substituted base. PASTL ranks rs12148472
+2,088th of 2.8 million GWAS variants.</em>
+
+<img src="figures/ctsh_splicing.png" alt="CTSH splicing by genotype" width="700"><br>
+<em><b>Patient RNA-seq supports the mechanism.</b> Left: CPTAC normal-adjacent lung RNA-seq by
+genotype, with mean coverage over exon 2, the NMD exon and exon 3 (5′→3′) and arcs for mean
+junction reads per patient. Below are the two isoforms, with the premature stop codon
+outlined. Right: NMD exon inclusion per patient (logit regression on dosage, BH-adjusted).</em>
+
+<img src="figures/ctsh_levels.png" alt="CTSH per-allele effects" width="400"><br>
+<em><b>Most of the mature mRNA reduction is post-transcriptional.</b> Exon-intron split
+analysis: log2 change per C allele (95% CI) in pre-mRNA (intronic reads), mature mRNA
+(exonic reads) and protein (log2 TMT ratio). Mature mRNA falls by 0.87 log2 units and
+pre-mRNA by 0.38; the bracket shows their difference (−0.49, BH-adjusted P).</em>
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `model/` | Model, dataset, config, training/evaluation, and tests |
-| `model/configs/` | Example fine-tuning config |
-| `preprocessing/` | Build the sequence BED and median-TPM inputs |
-| `analysis/` | Prediction and downstream analyses (see below) |
-| `data/` | Lightweight reference files (sequence BED, Enformer intervals/targets) |
-| `figures/` | Result figures referenced by this README |
-| `palette.py`, `pastl.mplstyle` | Shared plotting style |
-
-### Analyses (`analysis/`)
-
-- `predict.py`, `predict_variants.py`: generate PASTL and Enformer predictions
-- `correlation_eval/`: observed-vs-predicted accuracy and the Enformer Elastic Net comparator
-- `decomp/`: RNA / protein / prediction variance decomposition
-- `egene_eval/`, `stratified_correlation/`: GTEx eGene stratified evaluation
-- `weight_correlation/`: attention weight vs. genomic feature analysis
-- `ism/`: in silico saturation mutagenesis and motif intersection
-- `qtl/`, `gwas/`: zero-shot variant-effect scoring against fine-mapped QTLs and GWAS
-- `pwas/`: proteome-wide association (imputation models and validation)
-- `go_enrichment/`: GO over-representation of prediction residuals
-- `patient_correlation/`: patient-level predicted-vs-measured correlation
+| `model/` | PASTL model, dataset, config, training, evaluation and tests |
+| `model/configs/` | Example finetuning config |
+| `preprocessing/` | Builds `sequences_protein.bed` (TSS, gene-locus mask, split and target per gene) |
+| `analysis/` | Predictions and every analysis in the manuscript, with its figure panels |
+| `data/` | Lightweight reference files (`sequences_protein.bed`, Enformer intervals and targets) |
+| `figures/` | Key figure panels shown in this README |
+| `palette.py`, `pastl.mplstyle` | Shared plotting style (5 pt text, model colours) |
 
 ## Usage
 
-All scripts use `argparse`; run any with `-h` to see its inputs and outputs. Paths
-default to repository-relative locations (e.g. `out/predictions`) and can be
-overridden on the command line. Example:
+Every script uses `argparse`. Run any script with `-h` to see its inputs, outputs and an
+example command. Paths default to repository-relative locations (e.g. `out/predictions`)
+and can be overridden on the command line. Scripts that score many genes or variants
+(`run_ism.py`, `run_window_ism.py`, `predict_variants.py`, `train_imputation_models.py`)
+can be split across a SLURM array, as shown in their docstrings.
 
 ```bash
-python analysis/predict.py \
-    --config model/configs/config.yaml \
-    --mode pastl \
-    --wandb_run_id <run_id> \
-    --checkpoints_dir /path/to/checkpoints \
-    --predictions_dir /path/to/out/predictions
+# 1. Inputs and training
+python preprocessing/build_sequences_bed.py --config model/configs/config.yaml \
+    --gtf /path/to/gencode.v36.annotation.gtf.gz \
+    --gtex /path/to/GTEx_Analysis_v8_Transcript_Median_TPM.txt.gz \
+    --cage /path/to/hg38_CAGE_peaks.bed.gz
+python model/precache_sequences.py --config model/configs/config.yaml
+python model/train.py --config model/configs/config.yaml
+
+# 2. Predictions on the held-out genes, and pretrained Enformer embeddings for the comparator
+python analysis/predict.py --config model/configs/config.yaml --mode pastl \
+    --wandb_run_id <run_id> --checkpoint_name best.pt \
+    --checkpoints_dir out/model/checkpoints --predictions_dir out/predictions
+python analysis/predict.py --config model/configs/config.yaml --mode enformer \
+    --predictions_dir out/predictions
+
+# 3. Analyses and figures, one section at a time
+python analysis/performance/performance.py -h
 ```
 
 ## Dependencies
 
-See `requirements.txt`. Core stack: PyTorch, `enformer-pytorch`, NumPy/pandas,
-scikit-learn, matplotlib.
+See `requirements.txt`. Core stack: PyTorch, `enformer-pytorch`, NumPy, pandas,
+scikit-learn, statsmodels and matplotlib.
 
 ## License
 

@@ -1,24 +1,13 @@
 #!/usr/bin/env python3
 r"""
-Build sequences_protein.bed for PASTL training.
+Build sequences_protein.bed: the PASTL gene windows, splits and targets.
 
-Steps:
-  1. Load CPTAC GCT (discovery ∩ confirmatory) → protein abundance matrix.
-  2. Apply 50% missingness threshold.
-  3. Identify dominant lung isoforms via GTEx transcript median TPM.
-  4. Parse GENCODE v36 GTF → TSS and exon coordinates for each dominant isoform.
-  5. Refine TSS with FANTOM5 CAGE peaks (≤ 500 bp).
-  6. Filter: gene body (first exonStart → last exonEnd) must overlap the
-     Enformer prediction window (TSS ± 57,344 bp = centre 114,688 bp).
-  7. Load Enformer intervals → assign split (train/valid/test); drop any
-     protein whose prediction window overlaps windows from two different splits.
-  8. Precompute targets: left-censored imputation using train-set statistics,
-     per-protein mean, z-score with train mean/std.
-  9. Write sequences_protein.bed.
-
-Output columns:
-    chrom  start  end  split  strand  symbol  ensembl_gene_id  txid
-    exonstarts  exonends  target_value
+Keeps CPTAC LUAD proteins (discovery and confirmatory cohorts) with < 50% missing
+values, takes each gene's dominant lung isoform (GTEx v8) from GENCODE v36 with a
+FANTOM5 CAGE-refined TSS, keeps genes whose body overlaps the Enformer prediction
+window, assigns the Enformer train/valid/test split (dropping windows that span two
+splits), and z-scores the per-protein mean abundance after left-censored imputation
+with training-set statistics.
 
 Usage:
     python preprocessing/build_sequences_bed.py \
@@ -27,7 +16,7 @@ Usage:
         --gtex    /path/to/GTEx_Analysis_v8_Transcript_Median_TPM.txt.gz \
         --cage    /path/to/hg38_CAGE_peaks.bed.gz
 
-    python build_sequences_bed.py \
+    python preprocessing/build_sequences_bed.py \
         --gct_discovery    /path/to/CPTAC_LUAD_discovery_proteome.gct \
         --gct_confirmatory /path/to/CPTAC_LUAD_confirmatory_proteome.gct \
         --gtf     /path/to/gencode.v36.annotation.gtf.gz \
@@ -71,12 +60,7 @@ def _ts() -> str:
 # ---------------------------------------------------------------------------
 
 def get_dominant_isoforms(gtex_path: str, gencode_path: str, target_genes: set[str]) -> dict[str, str]:
-    """
-    For each gene in target_genes, return the transcript ID of the protein-coding
-    isoform with the highest median Lung TPM in GTEx v8.
-
-    Returns {gene_symbol: transcript_id_base (no version suffix)}.
-    """
+    """{symbol: unversioned transcript ID} of the protein-coding isoform with the highest GTEx v8 lung TPM."""
     print(f"[{_ts()}]   Scanning GENCODE for protein-coding transcripts ...")
     protein_coding_txs: set[str] = set()
     with gzip.open(gencode_path, "rt") as fh:
@@ -144,16 +128,7 @@ def get_cage_peaks(cage_path: str) -> dict[str, list[int]]:
 
 def load_gct_matrix(paths: list[str],
                     sample_type: str = "Solid Tissue Normal") -> pd.DataFrame:
-    """
-    Merge CPTAC GCT files (inner join on proteins), keeping only samples whose
-    sample_type matches the given value.
-
-    sample_type options from CPTAC GCT metadata:
-      "Solid Tissue Normal"  – adjacent normal (default; used for PASTL training)
-      "Primary Tumor"        – tumour samples (use for PWAS imputation models)
-
-    Returns protein × patient log₂-abundance DataFrame.
-    """
+    """Protein x patient log2 abundance of one sample_type, from proteins in every GCT file."""
     print(f"[{_ts()}] Step 1: loading GCT files (sample_type='{sample_type}') ...")
     combined = []
     for p in paths:
@@ -196,14 +171,8 @@ def parse_gtf(
     dominant_isoforms: dict[str, str],
     cage_peaks: dict[str, list[int]],
 ) -> dict[str, dict]:
-    """
-    Parse GENCODE GTF for the dominant isoform of each target gene.
-
-    Returns {symbol: {Chrom, Strand, TSS, EnsemblGeneID, TxID,
-                       ExonStarts, ExonEnds}}
-
-    TSS is CAGE-refined where a FANTOM5 peak falls within CAGE_RADIUS bp.
-    """
+    """{symbol: {Chrom, Strand, TSS, EnsemblGeneID, TxID, ExonStarts, ExonEnds}} of each dominant
+    isoform; the TSS moves to a FANTOM5 peak within CAGE_RADIUS bp."""
     print(f"[{_ts()}] Step 4: parsing GENCODE GTF for TSS + exon coordinates ...")
 
     gene_anchors: dict[str, dict] = {}
@@ -385,10 +354,7 @@ def find_overlapping_splits(
 # ---------------------------------------------------------------------------
 
 def compute_targets(prot_df: pd.DataFrame, train_proteins: list[str]) -> dict[str, float]:
-    """
-    Left-censored imputation (train stats only) → per-protein mean → z-score.
-    Returns {symbol: z_scored_mean}.
-    """
+    """{symbol: z-scored mean abundance}, after left-censored imputation with training-set statistics."""
     print(f"[{_ts()}] Step 8: computing targets ...")
     train_df  = prot_df.loc[train_proteins]
     floor_val = np.floor(train_df.min().min()) - 1.0

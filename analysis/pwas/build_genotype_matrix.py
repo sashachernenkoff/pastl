@@ -1,36 +1,16 @@
 r"""
-Build per-gene cis-window genotype dosage matrices from the CPTAC germline VCF.
+Build per-gene cis-window genotype dosage matrices (biallelic PASS SNVs, MAF and
+missingness filtered) from the CPTAC germline VCF.
 
-For each gene in sequences_protein.bed, extracts all biallelic PASS SNVs within
-its 196,608 bp cis-window, computes alt-allele dosage per sample (0/1/2; NaN
-for missing genotypes), applies MAF and missingness filters, and saves a gzipped
-dosage matrix TSV plus a variant index shard.
-
-Designed for SLURM array jobs: use --gene_index and --n_genes to process a
-contiguous slice of genes per task. Each task writes its own variant index shard
-(variant_index_{gene_index}.tsv); concatenate shards after all tasks finish to
-get the global index.
-
-Inputs:
-  VCF: cohort.clean.norm.vcf.gz  (tabix-indexed, biallelic PASS-normalized)
-  BED: sequences_protein.bed     (chrom, start, end, split, strand, symbol, ...)
-
-Outputs (under --output_dir):
-  {gene_symbol}.tsv.gz            dosage matrix: rows=samples, cols=chrom:pos:ref:alt
-  variant_index.tsv               full variant index (single-job / all-genes mode)
-  variant_index_{gene_index}.tsv  per-task shard (SLURM array mode)
-
-Usage (single job):
-  python build_genotype_matrix.py \
-      --vcf /path/to/data/CPTAC_germline/results/genotyped/cohort.clean.norm.vcf.gz \
+Usage:
+  python analysis/pwas/build_genotype_matrix.py \
+      --vcf /path/to/cohort.clean.norm.vcf.gz \
       --bed data/sequences_protein.bed \
       --output_dir out/analysis/pwas/genotypes/
 
-Usage (SLURM array — each task processes 50 genes):
-  python build_genotype_matrix.py \
-      --vcf ... --bed ... --output_dir ... \
-      --gene_index $((SLURM_ARRAY_TASK_ID * 50)) \
-      --n_genes 50
+  On SLURM, run as an array (50 genes per task) and concatenate the
+  variant_index_{gene_index}.tsv shards afterwards:
+      --gene_index $((SLURM_ARRAY_TASK_ID * 50)) --n_genes 50
 """
 import argparse
 from pathlib import Path
@@ -91,26 +71,16 @@ def _extract_variants(
     tss: int,
     gene_symbol: str,
 ) -> tuple[pd.DataFrame, list[dict]]:
-    """
-    Fetch biallelic PASS SNVs in [vcf_chrom:start-end] (0-based BED coords).
-
-    Returns
-    -------
-    dosage : DataFrame  shape (n_samples, n_passing_variants); empty if none pass
-    index_rows : list of dicts with variant metadata
-    """
+    """Dosages (samples x variants) and variant metadata of the biallelic PASS SNVs in [start, end) (0-based)."""
     dosage_cols: dict[str, np.ndarray] = {}
     index_rows: list[dict] = []
 
     for rec in vcf.fetch(vcf_chrom, max(0, start), end):
-        # Require exactly one ALT allele (biallelic).
         if len(rec.alts) != 1:
             continue
         ref, alt = rec.ref, rec.alts[0]
-        # SNV only: single-base ref and alt.
         if len(ref) != 1 or len(alt) != 1:
             continue
-        # PASS filter.
         if "PASS" not in rec.filter:
             continue
 

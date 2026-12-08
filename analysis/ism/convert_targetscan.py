@@ -1,20 +1,10 @@
 r"""
-Convert TargetScan predicted target sites from UTR-relative coordinates to
-hg38 genomic BED format.
-
-TargetScan stores site positions as 1-based offsets within each transcript's
-3'UTR sequence (columns UTR_start / UTR_end). This script maps those offsets
-to hg38 genomic coordinates using the 3'UTR exon structure from the GENCODE
-v36 GTF, resolving multi-exon UTRs correctly for both strands.
-
-Only human targets (Gene Tax ID = 9606) are kept. Only transcripts in
-sequences_protein.bed are converted (our analysis universe).
-
-Output: {output_path} — BED6, sorted by chrom/start.
-  chrom  start  end  miRNA_name  context++_score  strand
+Map TargetScan predicted target sites (1-based offsets in each transcript's 3'UTR)
+to hg38 BED6 using the GENCODE v36 3'UTR exons. Keeps human sites in transcripts of
+sequences_protein.bed.
 
 Usage:
-  python convert_targetscan.py \
+  python analysis/ism/convert_targetscan.py \
       --targetscan  /path/to/data/motifs/Predicted_Targets_Context_Scores.default_predictions.txt \
       --gtf         /path/to/data/gencode.v36.annotation.gtf.gz \
       --sequences_bed data/sequences_protein.bed \
@@ -44,14 +34,7 @@ def _parse_attr(attr_str, key):
 
 
 def load_utr_cds_from_gtf(gtf_path, tx_ids):
-    """
-    Stream GENCODE GTF and collect UTR + CDS intervals for transcripts in tx_ids
-    (unversioned ENST strings).
-
-    Returns dict: tx_id -> {'utr': [(start, end),...], 'cds': [(start, end),...],
-                             'chrom': str, 'strand': str}
-    Coordinates are 0-based half-open.
-    """
+    """{tx_id: {'utr', 'cds', 'chrom', 'strand'}} (0-based, half-open) for unversioned tx_ids."""
     tx_set = set(tx_ids)
     records = {tx: {"utr": [], "cds": [], "chrom": None, "strand": None}
                for tx in tx_set}
@@ -117,16 +100,13 @@ def classify_utr3(utr_intervals, cds_intervals, strand):
 def _sorted_utr3_exons(utr3_intervals, strand):
     """Sort 3'UTR exons in transcript order (5'→3')."""
     if strand == "+":
-        return sorted(utr3_intervals, key=lambda x: x[0])        # ascending
+        return sorted(utr3_intervals, key=lambda x: x[0])
     else:
-        return sorted(utr3_intervals, key=lambda x: x[0], reverse=True)  # descending
+        return sorted(utr3_intervals, key=lambda x: x[0], reverse=True)
 
 
 def _map_utr_pos(utr_pos_1based, exons_ordered, strand):
-    """
-    Map a 1-based position within the spliced 3'UTR to a 0-based genomic position.
-    Returns None if the position exceeds the total UTR length.
-    """
+    """0-based genomic position of a 1-based spliced 3'UTR position (None past the UTR end)."""
     remaining = utr_pos_1based
     for exon_start, exon_end in exons_ordered:
         exon_len = exon_end - exon_start
@@ -141,11 +121,7 @@ def _map_utr_pos(utr_pos_1based, exons_ordered, strand):
 
 
 def utr_site_to_genomic(utr_start_1, utr_end_1, exons_ordered, strand):
-    """
-    Convert a TargetScan 1-based UTR site (inclusive both ends) to a
-    0-based half-open genomic interval [gstart, gend).
-    Returns (gstart, gend) or None if mapping fails.
-    """
+    """0-based half-open genomic interval of a 1-based inclusive UTR site, or None."""
     g_s = _map_utr_pos(utr_start_1, exons_ordered, strand)
     g_e = _map_utr_pos(utr_end_1,   exons_ordered, strand)
     if g_s is None or g_e is None:
@@ -185,7 +161,7 @@ def main():
     ))
     print(f"Transcript universe: {len(tx_ids):,} transcripts from sequences_protein.bed")
 
-    # --- Load TargetScan predictions (human, our transcripts) ---
+    # --- Load TargetScan predictions (human, target transcripts) ---
     print(f"Loading TargetScan predictions from {args.targetscan} ...")
     cols = ["gene_id", "gene_symbol", "transcript_id", "tax_id", "mirna",
             "site_type", "utr_start", "utr_end", "context_score",

@@ -1,26 +1,9 @@
 r"""
-Filter per-gene genotype matrices to priority SNV sets for PWAS.
-
-Loads each gene's dosage matrix from the genotype directory, then for each
-priority set (pastl/enformer × 250K/500K/1M plus an unfiltered baseline)
-retains only columns whose variant ID appears in the priority set.  Genes with
-fewer than 2 variants after filtering are skipped.
-
-Priority sets: pastl_250K, pastl_500K, pastl_1M,
-               enformer_250K, enformer_500K, enformer_1M, all (baseline)
-
-Inputs:
-  {genotype_dir}/{gene_symbol}.tsv.gz   dosage matrices from build_genotype_matrix.py
-  {variant_index}                        global variant index
-  {priority_dir}/pastl_top{N}.tsv      PASTL priority SNV sets
-  {priority_dir}/enformer_top{N}.tsv    Enformer priority SNV sets
-
-Outputs (under --output_dir):
-  {model}_{threshold}/{gene_symbol}.tsv.gz   filtered dosage matrices
-  {model}_{threshold}_summary.tsv            per-gene variant counts
+Filter per-gene genotype matrices to each PWAS priority set (pastl/enformer x
+250K/500K/1M, plus all variants).
 
 Usage:
-  python filter_by_priority.py \
+  python analysis/pwas/filter_by_priority.py \
       --genotype_dir out/analysis/pwas/genotypes/ \
       --variant_index out/analysis/pwas/genotypes/variant_index.tsv \
       --priority_dir out/analysis/pwas/priority_snvs/ \
@@ -51,10 +34,7 @@ def _vid(chrom, pos, ref, alt) -> str:
 
 
 def load_priority_sets(priority_dir: Path) -> dict[str, set[str]]:
-    """
-    Returns a dict mapping set name → frozenset of 'chrom:pos:ref:alt' strings.
-    Includes 'all' as a sentinel (None means no filtering).
-    """
+    """{set name: frozenset of 'chrom:pos:ref:alt'}; 'all' maps to None (no filtering)."""
     sets: dict[str, set[str]] = {"all": None}
     for model in MODELS:
         for thresh in THRESHOLDS:
@@ -130,11 +110,9 @@ def main():
     prior_dir  = Path(args.priority_dir)
     out_dir    = Path(args.output_dir)
 
-    # Load priority sets.
     print("Loading priority sets ...")
     priority_sets = load_priority_sets(prior_dir)
 
-    # Create output subdirectories.
     set_names = list(priority_sets.keys())
     out_dirs: dict[str, Path] = {}
     for name in set_names:

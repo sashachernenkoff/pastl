@@ -1,33 +1,16 @@
 r"""
-Train per-gene ElasticNet imputation models for PWAS.
+Train per-gene ElasticNet protein imputation models for the PWAS (nested CV).
 
-For each gene in a filtered_genotypes/{model}_{threshold}/ directory, loads
-the filtered dosage matrix, aligns samples to the protein abundance matrix,
-fits an ElasticNetCV model, and records CV R² and per-variant weights.
+Aligns each gene's filtered dosage matrix to the CPTAC normal-tissue protein
+abundance (VCF aliquot IDs mapped to case IDs through the gVCF headers) and writes
+the CV R^2 and the non-zero weights per ALT allele.
 
-Protein data is loaded from CPTAC GCT files (Solid Tissue Normal),
-matching PASTL training.
-
-Sample alignment: VCF sample IDs (CPT aliquot IDs) → C3L case IDs via a
-mapping built from the gVCF headers ({gvcf_dir}/{case_id}.g.vcf.gz → SM tag).
-
-Inputs:
-  {genotype_dir}/{gene_symbol}.tsv.gz   filtered dosage matrices
-  GCT files (discovery + confirmatory)  raw protein abundance
-  {gvcf_dir}/*.g.vcf.gz                 for building CPT → case_id mapping
-
-Outputs (under --output_dir):
-  {gene_symbol}_weights.tsv             non-zero ElasticNet weights
-  cv_performance{_gene_index}.tsv       per-gene CV R², model stats
-
-CLI usage (single job):
-  python train_imputation_models.py \
+Usage:
+  python analysis/pwas/train_imputation_models.py \
       --genotype_dir out/analysis/pwas/filtered_genotypes/pastl_250K/ \
       --output_dir   out/analysis/pwas/models/pastl_250K/
 
-SLURM array usage (N genes per task):
-  python train_imputation_models.py \
-      --genotype_dir ... --output_dir ... \
+  On SLURM, run as an array with N genes per task:
       --gene_index $((SLURM_ARRAY_TASK_ID * N)) --n_genes N
 """
 import argparse
@@ -64,27 +47,8 @@ def impute_protein_matrix(
     prot_df: pd.DataFrame,
     seed: int = 42,
 ) -> pd.DataFrame:
-    """
-    Replace NaN entries with values drawn from the lower tail of each
-    patient's (column's) observed protein-abundance distribution.
-
-    For each patient column:
-      imputed ~ N(μ_obs − IMPUTE_N_SD_BELOW × σ_obs,  (IMPUTE_WIDTH × σ_obs)²)
-
-    This mirrors the Perseus left-censored imputation used in build_sequences_bed
-    compute_targets(), but uses global (all-protein) per-patient statistics rather
-    than train-gene-only statistics, since the PWAS has no gene-level train/test
-    concept for patients.
-
-    Parameters
-    ----------
-    prot_df : DataFrame  shape (proteins × patients), may contain NaN
-    seed    : int        random seed for reproducibility
-
-    Returns
-    -------
-    DataFrame with the same shape, NaN replaced by imputed values.
-    """
+    """Perseus-style imputation of missing values per patient (column), from all proteins:
+    N(mean - IMPUTE_N_SD_BELOW * sd, (IMPUTE_WIDTH * sd)^2)."""
     np.random.seed(seed)
     imputed = prot_df.copy()
 
@@ -119,10 +83,7 @@ def impute_protein_matrix(
 # ---------------------------------------------------------------------------
 
 def build_sample_map(gvcf_dir: str) -> dict[str, str]:
-    """
-    Read the #CHROM line from each {case_id}.g.vcf.gz to extract the internal
-    sample name (CPT aliquot ID).  Returns {vcf_sample_id: case_id}.
-    """
+    """{vcf_sample_id: case_id}, from the #CHROM line of each {case_id}.g.vcf.gz."""
     import gzip as gz
     mapping: dict[str, str] = {}
     gvcf_path = Path(gvcf_dir)
@@ -151,11 +112,7 @@ def fit_gene(
     vcf_to_case: dict[str, str],
     n_folds: int,
 ) -> tuple[dict | None, pd.DataFrame | None]:
-    """
-    Fit ElasticNetCV for one gene.
-
-    Returns (perf_dict, weights_df) or (None, None) if the gene is skipped.
-    """
+    """Fit one gene; returns (perf_dict, weights_df), or (None, None) if skipped."""
     try:
         geno = pd.read_csv(geno_path, sep="\t", index_col=0, low_memory=False)
     except Exception as e:
@@ -170,12 +127,10 @@ def fit_gene(
     geno = geno[geno.index.notna()].copy()
     geno.index = geno.index.astype(str)
 
-    # Align to protein matrix.
-    # prot_df has already been Perseus-imputed so there are no NaNs;
-    # we simply intersect on sample IDs.
+    # Align to the (already imputed) protein matrix.
     if gene not in prot_df.index:
         return None, None
-    prot = prot_df.loc[gene]          # no dropna — imputation already handled
+    prot = prot_df.loc[gene]
     common = sorted(set(geno.index) & set(prot.index))
     if len(common) < MIN_SAMPLES:
         return None, None
@@ -191,7 +146,7 @@ def fit_gene(
     if X.shape[1] < MIN_VARIANTS:
         return None, None
 
-    # Z-score the protein target (standard PWAS practice).
+    # Z-score the protein target.
     y_std = float(y.std(ddof=1))
     if y_std == 0 or np.isnan(y_std):
         return None, None
@@ -216,14 +171,9 @@ def fit_gene(
     best_alpha    = pipe_tune.named_steps["enet"].alpha_
     best_l1_ratio = pipe_tune.named_steps["enet"].l1_ratio_
 
-    # --- Evaluation (outer CV, different folds) ---
+    # --- Evaluation (nested CV: hyperparameters re-tuned inside each outer training fold) ---
     kf_outer = KFold(n_splits=n_folds, shuffle=True, random_state=123)
-    pipe_eval = Pipeline([
-        ("scaler", StandardScaler()),
-        ("enet",   ElasticNet(alpha=best_alpha, l1_ratio=best_l1_ratio,
-                              max_iter=50_000)),
-    ])
-    cv_scores = cross_val_score(pipe_eval, X_arr, y_norm, cv=kf_outer, scoring="r2")
+    cv_scores = cross_val_score(pipe_tune, X_arr, y_norm, cv=kf_outer, scoring="r2")
     cv_r2 = float(np.mean(cv_scores))
 
     # --- Final model for weight extraction ---
@@ -234,6 +184,7 @@ def fit_gene(
     ])
     final_pipe.fit(X_arr, y_norm)
 
+    # Per-allele weights: standardized coefficients divided by the training genotype SD
     coefs = final_pipe.named_steps["enet"].coef_ / final_pipe.named_steps["scaler"].scale_
     nonzero_mask = coefs != 0
     n_nonzero = int(nonzero_mask.sum())

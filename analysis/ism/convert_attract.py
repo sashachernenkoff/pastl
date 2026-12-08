@@ -1,19 +1,8 @@
 r"""
-Convert ATtRACT pwm.txt + ATtRACT_db.txt to a MEME-format PWM file for FIMO.
-
-Filters to Homo_sapiens entries only. Deduplicates by Matrix_id (first
-occurrence kept). The ATtRACT pwm.txt already uses T (not U), so no
-alphabet conversion is needed for FIMO scanning on DNA sequences.
-
-ATtRACT pwm.txt format:
-  >matrix_id  width
-  P(A)  P(C)  P(G)  P(T)    <- one row per position
-  ...
-
-Output: {output_path} — MEME version 4 format, readable by FIMO.
+Convert the ATtRACT human PWMs (pwm.txt + ATtRACT_db.txt) to a MEME-format file for FIMO.
 
 Usage:
-  python convert_attract.py \
+  python analysis/ism/convert_attract.py \
       --pwm_txt   /path/to/data/motifs/attract/pwm.txt \
       --db_txt    /path/to/data/motifs/attract/ATtRACT_db.txt \
       --output    out/analysis/ism/ATtRACT_human.meme
@@ -37,11 +26,7 @@ A 0.25 C 0.25 G 0.25 T 0.25
 
 
 def parse_db(db_path):
-    """
-    Parse ATtRACT_db.txt.
-    Returns dict: matrix_id (str) -> gene_name (str)
-    for Homo_sapiens entries only (first occurrence per matrix_id).
-    """
+    """{matrix_id: gene_name} for Homo_sapiens entries (first occurrence per matrix_id)."""
     human_ids = {}
     with open(db_path) as f:
         header = f.readline()   # skip header
@@ -61,11 +46,7 @@ def parse_db(db_path):
 
 
 def parse_pwm(pwm_path, keep_ids):
-    """
-    Parse ATtRACT pwm.txt.
-    Returns dict: matrix_id -> list of rows, each row = [pA, pC, pG, pT].
-    Only returns matrices whose ID is in keep_ids.
-    """
+    """{matrix_id: [[pA, pC, pG, pT], ...]} for the matrices in keep_ids."""
     matrices = {}
     current_id = None
     current_rows = []

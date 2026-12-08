@@ -1,36 +1,25 @@
 r"""
-Variant-effect prediction for the GWAS / QTL analyses.
+Variant-effect prediction for the GWAS and QTL analyses.
 
-Runs WT vs MUT forward passes for every variant in one or more manifest TSVs
-(built by analysis/gwas/build_variants.py and analysis/qtl/build_variants.py)
-and writes per-variant effect scores that the GWAS/QTL plot scripts consume.
-
-Two modes:
-  --mode pastl     Fine-tuned PASTL model. Score = DELTA_Z = MUT - WT predicted
-                   z-scored protein abundance (the model's scalar output).
-                   Minus-strand windows are reverse-complemented to match
-                   training (see model/dataset.py).
-  --mode enformer  Frozen base Enformer. Score = LOG2FC, the summed-log fold
-                   change of the CAGE:lung track over a 4-bin TSS window
-                   (Avsec et al. 2021; track 4687, bins 446:450). Always + strand,
-                   matching Enformer's training convention.
-
-Output:
-  PASTL:    {predictions_dir}/{run}_{ckpt}/variants/{dataset}.tsv
-  Enformer: {predictions_dir}/enformer/variants/{dataset}.tsv
-Each row = all manifest columns + WT/MUT scores + DELTA_Z | LOG2FC.
-
-The variant->gene window mapping, TSS, strand and exon coordinates come from
-data/sequences_protein.bed via the manifest and model.dataset.CPTACDataset.
+Scores the reference (WT) and ALT (MUT) window of every variant in the manifests
+from gwas/ and qtl/build_variants.py:
+  --mode pastl     DELTA_Z = MUT - WT protein prediction (minus-strand windows
+                   reverse-complemented, as in training)
+  --mode enformer  LOG2FC of base Enformer lung CAGE (track 4687) over the 4 TSS bins
 
 Usage:
-  python predict_variants.py --config model/configs/config.yaml --mode pastl \
-      --wandb_run_id s5fo3aak --checkpoint_name best.pt --attention_head \
+  python analysis/predict_variants.py --config model/configs/config.yaml --mode pastl \
+      --wandb_run_id <run_id> --checkpoint_name best.pt --attention_head \
       --manifest out/predictions/variants/gwas_manifest_annotated.tsv \
                  out/predictions/variants/eqtl_gtex_manifest.tsv
 
-  python predict_variants.py --config model/configs/config.yaml --mode enformer \
+  python analysis/predict_variants.py --config model/configs/config.yaml --mode enformer \
       --manifest out/predictions/variants/gwas_manifest_annotated.tsv
+
+  Large manifests can be split over a SLURM job array (#SBATCH --array=0-49),
+  one strided shard per task, then merged once all tasks finish:
+      python analysis/predict_variants.py ... --num_shards 50 --shard $SLURM_ARRAY_TASK_ID
+      python analysis/predict_variants.py ... --num_shards 50 --merge
 """
 import argparse
 import os
@@ -69,19 +58,9 @@ TSS_BIN_END   = 450
 # ---------------------------------------------------------------------------
 
 class WindowDataset(Dataset):
-    """
-    Builds a single 196,608 bp one-hot window per row, centred at the target
-    gene's TSS. Reuses a CPTACDataset for the genome handle, one-hot / reverse-
-    complement helpers, and the gene-body mask.
-
-    apply_variant=False -> the reference (WT) window; identical for every variant
-                           of a gene, so it is scored once per gene and cached.
-    apply_variant=True  -> the ALT (MUT) window for a specific variant.
-
-    mode='pastl'  : reverse-complements minus-strand windows and emits a
-                      gene-body mask (matches training).
-    mode='enformer' : always + strand, no mask.
-    """
+    """One 196,608 bp one-hot window per row, centred on the target gene's TSS: the
+    reference (apply_variant=False) or ALT window. PASTL windows of minus-strand genes
+    are reverse-complemented and carry the gene-body mask; Enformer windows are + strand."""
 
     def __init__(self, rows: pd.DataFrame, cpt: CPTACDataset, mode: str,
                  fasta_path: str, apply_variant: bool):
@@ -138,11 +117,10 @@ class WindowDataset(Dataset):
                     pad = "N" * (-len_diff)
                     seq = (pad + seq) if rel_pos < HALF_WINDOW else (seq + pad)
 
-        # Enforce exact length (pyfaidx can return ±1 bp at chromosome edges).
+        # Enforce exact length.
         seq = seq[:WINDOW_SIZE]
 
-        # PASTL matches training by reverse-complementing minus-strand windows;
-        # base Enformer always scores the + strand.
+        # PASTL: minus-strand windows reverse-complemented; base Enformer: + strand.
         if self.mode == "pastl" and strand == "-":
             seq = seq.translate(self.cpt.rev_comp_trans)[::-1]
 
@@ -210,9 +188,7 @@ def score_dataset(label, variants, cpt, mode, model, device, batch_size,
 
     amp_enabled = amp and torch.cuda.is_available()
 
-    # --- Phase 1: score the WT (reference) window once per unique gene ---
-    # WT is identical for every variant of a gene, so caching it here is what
-    # cuts the forward passes ~in half (one WT/gene instead of one WT/variant).
+    # --- Phase 1: score the WT window once per gene ---
     genes = variants.drop_duplicates("TARGET_GENE").reset_index(drop=True)
     print(f"  [{label}] {len(variants):,} variants across {len(genes):,} genes; "
           f"caching WT per gene")
@@ -381,14 +357,14 @@ def main():
     else:
         output_dir = args.output_dir or str(Path(args.predictions_dir) / "enformer" / "variants")
 
-    # --- Merge mode: concatenate shards and exit (no model / GPU needed) ---
+    # --- Merge mode: concatenate shards and exit ---
     if args.merge:
         merge_shards(args.manifest, output_dir, args.num_shards)
         return
 
     model = load_pastl(cfg, checkpoint, device) if args.mode == "pastl" else load_enformer(device)
 
-    # --- Mask geometry from the bed (fasta opened per-worker in VariantDataset) ---
+    # --- Mask geometry from the bed ---
     cpt = CPTACDataset(sequences_bed=cfg.sequences_bed, fasta_path=None, cache_dir=None)
 
     for manifest_path in args.manifest:

@@ -1,31 +1,17 @@
 r"""
-Build eQTL variant→gene-window manifests for the QTL analysis.
+Build eQTL variant -> gene-window manifests for the QTL analysis.
 
-Two fine-mapped cis-eQTL sources, each keyed to a known target gene:
-
-  GTEx v10 lung SuSiE  (Lung.v10.eQTLs.SuSiE_summary.parquet)
-      GRCh38 already (variant_id like chr1_12345_A_G_b38). Carries a signed
-      empirical effect (afc = allelic fold change) and a fine-mapping PIP, so it
-      drives both the AUROC and the directional-concordance panels.
-
-  PancanQTL LUAD SuSiE (LUAD.cis.susie.txt.gz)
-      GRCh37 → lifted to hg38. Carries a PIP but no signed effect, so it drives
-      the AUROC panel only.
-
-Each variant is mapped to its target gene's Enformer window via
-data/sequences_protein.bed (GTEx on Ensembl gene id, Pancan on gene symbol),
-keeping only variants that fall inside the window.
-
-Outputs (model-independent; shared by both PASTL and Enformer scoring):
-  {output_dir}/eqtl_gtex_manifest.tsv
-  {output_dir}/eqtl_pancan_manifest.tsv
+Sources: GTEx v10 lung SuSiE (GRCh38) and PancanQTL LUAD SuSiE (GRCh37, lifted to
+hg38 and REF/ALT oriented to the FASTA). A variant is kept if it falls in its
+target gene's Enformer window.
 
 Usage:
-  python build_variants.py \
-      --eqtl_gtex   /.../eqtl/Lung.v10.eQTLs.SuSiE_summary.parquet \
-      --eqtl_pancan /.../eqtl/LUAD.cis.susie.txt.gz \
+  python analysis/qtl/build_variants.py \
+      --eqtl_gtex   /path/to/Lung.v10.eQTLs.SuSiE_summary.parquet \
+      --eqtl_pancan /path/to/LUAD.cis.susie.txt.gz \
       --sequences_bed data/sequences_protein.bed \
-      --chain /.../hg19ToHg38.over.chain.gz \
+      --chain /path/to/hg19ToHg38.over.chain.gz \
+      --fasta /path/to/GRCh38.d1.vd1.fa \
       --output_dir out/predictions/variants
 """
 import argparse
@@ -37,7 +23,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from variant_common import load_windows, liftover, map_to_target_gene, finalize_manifest
+from variant_common import load_windows, liftover, align_to_reference, map_to_target_gene, finalize_manifest
 
 
 def build_gtex(path: str, windows: pd.DataFrame, limit: int | None) -> pd.DataFrame:
@@ -93,8 +79,7 @@ def build_sqtl(path: str, windows: pd.DataFrame, limit: int | None) -> pd.DataFr
     print(f"  {len(var):,} raw sQTL rows")
     mapped = map_to_target_gene(var, windows, var_key="gene_ensembl",
                                 window_key="ensembl_gene_id")
-    # One variant can be a QTL for several introns of the same gene — collapse to
-    # one row per (variant, gene), keeping its most-causal (max-PIP) credible set.
+    # One row per (variant, gene), keeping the max-PIP credible set
     mapped = (mapped.sort_values("PIP", ascending=False)
               .drop_duplicates(subset=["CHROM", "POS", "REF", "ALT", "TARGET_GENE"]))
     manifest = finalize_manifest(mapped, ["PIP", "EMPIRICAL_EFFECT"], "GTEX_LUNG_sQTL")
@@ -103,7 +88,7 @@ def build_sqtl(path: str, windows: pd.DataFrame, limit: int | None) -> pd.DataFr
     return manifest
 
 
-def build_pancan(path: str, windows: pd.DataFrame, chain: str,
+def build_pancan(path: str, windows: pd.DataFrame, chain: str, fasta: str,
                  limit: int | None) -> pd.DataFrame:
     print(f"\n[PancanQTL LUAD eQTL] reading {path}")
     raw = pd.read_csv(path, sep=r"\s+", compression="gzip")
@@ -121,6 +106,7 @@ def build_pancan(path: str, windows: pd.DataFrame, chain: str,
     print(f"  {len(var):,} raw eQTL rows")
     var = liftover(var, chain)
     mapped = map_to_target_gene(var, windows, var_key="GENE_NAME", window_key="symbol")
+    mapped = align_to_reference(mapped, fasta)
     manifest = finalize_manifest(mapped, ["PIP"], "PANCAN_LUAD_eQTL")
     print(f"  {len(manifest):,} variants mapped to windows "
           f"({manifest['TARGET_GENE'].nunique():,} genes)")
@@ -137,6 +123,9 @@ def main():
     parser.add_argument("--chain", default=None,
                         help="Local hg19→hg38 chain file (required only for the "
                              "PancanQTL source; GTEx eQTL/sQTL are already GRCh38).")
+    parser.add_argument("--fasta", default=None,
+                        help="hg38 FASTA used to orient lifted PancanQTL alleles "
+                             "(required for the PancanQTL source).")
     parser.add_argument("--output_dir", required=True)
     parser.add_argument("--datasets", nargs="+",
                         default=["eqtl_gtex", "eqtl_pancan"],
@@ -170,7 +159,9 @@ def main():
             parser.error("--eqtl_pancan is required to build the PancanQTL manifest")
         if not args.chain:
             parser.error("--chain is required to build the PancanQTL (GRCh37) manifest")
-        p = build_pancan(args.eqtl_pancan, windows, args.chain, args.limit)
+        if not args.fasta:
+            parser.error("--fasta is required to build the PancanQTL (GRCh37) manifest")
+        p = build_pancan(args.eqtl_pancan, windows, args.chain, args.fasta, args.limit)
         p.to_csv(out_dir / "eqtl_pancan_manifest.tsv", sep="\t", index=False)
         print(f"  -> {out_dir / 'eqtl_pancan_manifest.tsv'}")
 

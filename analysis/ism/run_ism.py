@@ -1,36 +1,18 @@
 r"""
-Per-gene ISM inference for PASTL and Enformer.
+Score every single-nucleotide substitution in one gene's ISM regions with PASTL and base Enformer.
 
-Reads one gene from priority_genes.tsv (identified by --gene_idx, which equals
-$SLURM_ARRAY_TASK_ID in the array job), generates every single-nucleotide
-substitution within the gene's targeted regulatory zones, and computes:
+Stores the signed effect (ALT - REF) of each substitution for PASTL (protein
+prediction) and base Enformer (log2(1 + lung CAGE), track 4687, summed over the 4
+TSS bins). PASTL scores minus-strand genes on the reverse complement.
 
-    S = |y_ref - y_mut|
-
-for both PASTL (scalar z-scored protein prediction) and base Enformer
-(log2(1 + sum of CAGE:lung counts over 4 TSS bins, track 4687, bins 446-449)).
-
-Region types scored by default: tss, utr5, utr3.
-Pass --include_gene_body to also score the full transcribed region.
-
-Minus-strand genes: mutations are applied in + strand genomic coordinates for
-Enformer (always + strand). For PASTL, the mutation is mirrored to the
-reverse-complement sequence: position L-1-rel_pos with the complement allele.
-
-Output (one file per gene):
-  {output_dir}/{gene_symbol}.h5
-  Datasets: position (int32), ref_base, alt_base, region_type (str),
-            pastl_ism (float32), enformer_ism (float32)
-  Attributes: symbol, chrom, strand, tss, seq_start, seq_end,
-              ref_pastl, ref_enformer
-
-Usage:
-  python run_ism.py --config model/configs/config.yaml \
-      --wandb_run_id s5fo3aak --checkpoint_name best.pt --attention_head \
-      --gene_idx $SLURM_ARRAY_TASK_ID \
+Usage (one gene per task; on SLURM, run as an array with #SBATCH --array=0-149
+and --gene_idx $SLURM_ARRAY_TASK_ID):
+  python analysis/ism/run_ism.py --config model/configs/config.yaml \
+      --wandb_run_id <run_id> --checkpoint_name best.pt --attention_head \
+      --gene_idx 0 \
       --priority_genes out/analysis/ism/priority_genes.tsv \
-      --regions_tsv    out/analysis/ism/ism_regions.tsv \
-      --output_dir     out/analysis/ism/scores
+      --regions_tsv out/analysis/ism/ism_regions.tsv \
+      --output_dir out/analysis/ism/scores
 """
 import argparse
 import os
@@ -53,7 +35,6 @@ from dataset import CPTACDataset
 from model import PASTLFinetune
 from utils import ensure_dir
 
-_PREDICTIONS_DIR = "out/predictions"
 _CHECKPOINTS_DIR = "out/model/checkpoints"
 _ISM_DIR = "out/analysis/ism"
 
@@ -69,7 +50,8 @@ BASES = ["A", "C", "G", "T"]
 BASE_MAP = {"A": 0, "C": 1, "G": 2, "T": 3}
 COMPLEMENT_IDX = [3, 2, 1, 0]   # A(0)↔T(3), C(1)↔G(2)
 
-ACTIVE_REGION_TYPES = {"tss", "utr5", "utr3"}
+ACTIVE_REGION_TYPES = {"tss", "utr5", "utr3", "cds"}
+WRITE_CHUNK = 4096   # rows per HDF5 append
 
 
 # ---------------------------------------------------------------------------
@@ -165,8 +147,8 @@ class ISMWriter:
         self._ref   = self._f.create_dataset("ref_base",      dtype=self._STR_DT,   **kw)
         self._alt   = self._f.create_dataset("alt_base",      dtype=self._STR_DT,   **kw)
         self._rtype = self._f.create_dataset("region_type",   dtype=self._STR_DT,   **kw)
-        self._tlp   = self._f.create_dataset("pastl_ism",    dtype="float32",      **kw)
-        self._enf   = self._f.create_dataset("enformer_ism",  dtype="float32",      **kw)
+        self._tlp   = self._f.create_dataset("pastl_delta",   dtype="float32",     **kw)
+        self._enf   = self._f.create_dataset("enformer_delta", dtype="float32",     **kw)
         self._n = 0
 
     def append(self, positions, ref_bases, alt_bases, region_types,
@@ -196,16 +178,13 @@ class ISMWriter:
 @torch.no_grad()
 def _flush_batch(buf, dna_plus, dna_pastl_ref, gene_mask, strand,
                  pastl_model, enformer_model, ref_pastl, ref_enformer,
-                 device, amp, scores_by_region, writer):
-    """
-    Forward both models on a batch of mutations; append results to writer.
-    buf: list of (gpos, rel_pos, ref_idx, alt_idx, region_type)
-    """
+                 device, amp):
+    """Signed deltas (pastl, enformer) for buf = [(gpos, rel_pos, ref_idx, alt_idx)], in buf order."""
     B = len(buf)
 
     # Build + strand batch (Enformer always uses + strand).
     dna_plus_batch = dna_plus.unsqueeze(0).expand(B, -1, -1).clone()
-    for k, (gpos, rel_pos, ref_idx, alt_idx, rtype) in enumerate(buf):
+    for k, (gpos, rel_pos, ref_idx, alt_idx) in enumerate(buf):
         dna_plus_batch[k, rel_pos, :] = 0.0
         dna_plus_batch[k, rel_pos, alt_idx] = 1.0
 
@@ -213,7 +192,7 @@ def _flush_batch(buf, dna_plus, dna_pastl_ref, gene_mask, strand,
     # reverse-complemented position with the complemented allele.
     if strand == "-":
         dna_pastl_batch = dna_pastl_ref.unsqueeze(0).expand(B, -1, -1).clone()
-        for k, (gpos, rel_pos, ref_idx, alt_idx, rtype) in enumerate(buf):
+        for k, (gpos, rel_pos, ref_idx, alt_idx) in enumerate(buf):
             rc_pos = WINDOW_SIZE - 1 - rel_pos
             rc_alt = COMPLEMENT_IDX[alt_idx]
             dna_pastl_batch[k, rc_pos, :] = 0.0
@@ -239,28 +218,15 @@ def _flush_batch(buf, dna_plus, dna_pastl_ref, gene_mask, strand,
         ].float()
         enf_mut = torch.log2(1.0 + cage_mut).sum(dim=1)
 
-    tlp_scores = torch.abs(pastl_mut - ref_pastl).cpu().numpy()
-    enf_scores = torch.abs(enf_mut - ref_enformer).cpu().numpy()
-
-    pos_out, ref_out, alt_out, rtype_out, tlp_out, enf_out = [], [], [], [], [], []
-    for k, (gpos, rel_pos, ref_idx, alt_idx, rtype) in enumerate(buf):
-        pos_out.append(gpos)
-        ref_out.append(BASES[ref_idx])
-        alt_out.append(BASES[alt_idx])
-        rtype_out.append(rtype)
-        tlp_out.append(float(tlp_scores[k]))
-        enf_out.append(float(enf_scores[k]))
-        scores_by_region[rtype]["pastl"].append(float(tlp_scores[k]))
-        scores_by_region[rtype]["enformer"].append(float(enf_scores[k]))
-
-    writer.append(pos_out, ref_out, alt_out, rtype_out, tlp_out, enf_out)
+    tlp_scores = (pastl_mut - ref_pastl).cpu().numpy()   # signed: y_mut - y_ref
+    enf_scores = (enf_mut - ref_enformer).cpu().numpy()
+    return tlp_scores, enf_scores
 
 
 def run_gene_ism(symbol, gene_rows, fasta_path, pastl_model, enformer_model,
                  cpt, device, amp, batch_size, output_dir,
-                 include_gene_body, wandb_run, limit_positions=None):
-    active_types = ACTIVE_REGION_TYPES | ({"gene_body"} if include_gene_body else set())
-    regions_df = gene_rows[gene_rows["region_type"].isin(active_types)].copy()
+                 wandb_run, limit_positions=None):
+    regions_df = gene_rows[gene_rows["region_type"].isin(ACTIVE_REGION_TYPES)].copy()
 
     if regions_df.empty:
         print(f"  [{symbol}] no regions to mutate — skipping")
@@ -276,6 +242,7 @@ def run_gene_ism(symbol, gene_rows, fasta_path, pastl_model, enformer_model,
     if out_path.exists():
         print(f"  [{symbol}] output already exists — skipping")
         return
+    tmp_path = Path(output_dir) / f"{symbol}.h5.partial"
 
     # Reference sequence (+ strand) and one-hot encodings
     seq_ref = fetch_window(fasta_path, chrom, seq_start, seq_end)[:WINDOW_SIZE]
@@ -311,7 +278,7 @@ def run_gene_ism(symbol, gene_rows, fasta_path, pastl_model, enformer_model,
           f"{list(positions_by_region.keys())} -> ~{total_pos * 3:,} mutations")
 
     scores_by_region = {rt: {"pastl": [], "enformer": []} for rt in positions_by_region}
-    writer = ISMWriter(out_path, {
+    writer = ISMWriter(tmp_path, {
         "symbol":       symbol,
         "chrom":        chrom,
         "strand":       strand,
@@ -322,10 +289,22 @@ def run_gene_ism(symbol, gene_rows, fasta_path, pastl_model, enformer_model,
         "ref_enformer": ref_enformer,
     })
 
-    buf = []
+    # rows   : every (position, alt, region) row of the output file, in order
+    # scored : (rel_pos, alt_idx) -> (pastl_delta, enformer_delta), one forward
+    #          pass per unique substitution however many regions it falls in
+    rows, scored, queued, buf = [], {}, set(), []
     n_done = 0
     t0 = time.time()
     pbar = tqdm(desc=symbol, unit="mut")
+
+    def _score(batch):
+        tlp, enf = _flush_batch(
+            batch, dna_plus, dna_pastl_ref, gene_mask, strand,
+            pastl_model, enformer_model, ref_pastl, ref_enformer,
+            device, amp,
+        )
+        for k, (gpos, rel_pos, ref_idx, alt_idx) in enumerate(batch):
+            scored[(rel_pos, alt_idx)] = (float(tlp[k]), float(enf[k]))
 
     for rtype, rel_gpos_list in positions_by_region.items():
         for rel_pos, gpos in rel_gpos_list:
@@ -336,38 +315,52 @@ def run_gene_ism(symbol, gene_rows, fasta_path, pastl_model, enformer_model,
             for alt_idx in range(4):
                 if alt_idx == ref_idx:
                     continue
-                buf.append((gpos, rel_pos, ref_idx, alt_idx, rtype))
+                rows.append((gpos, rel_pos, ref_idx, alt_idx, rtype))
+                if (rel_pos, alt_idx) in queued:
+                    continue   # already scored (or queued) under another region
+                queued.add((rel_pos, alt_idx))
+                buf.append((gpos, rel_pos, ref_idx, alt_idx))
                 if len(buf) == batch_size:
-                    _flush_batch(
-                        buf, dna_plus, dna_pastl_ref, gene_mask, strand,
-                        pastl_model, enformer_model, ref_pastl, ref_enformer,
-                        device, amp, scores_by_region, writer,
-                    )
+                    _score(buf)
                     n_done += batch_size
                     pbar.update(batch_size)
                     buf = []
 
     if buf:   # final partial batch
-        _flush_batch(
-            buf, dna_plus, dna_pastl_ref, gene_mask, strand,
-            pastl_model, enformer_model, ref_pastl, ref_enformer,
-            device, amp, scores_by_region, writer,
-        )
+        _score(buf)
         n_done += len(buf)
         pbar.update(len(buf))
 
     pbar.close()
+
+    # one output row per (position, alt, region)
+    for i in range(0, len(rows), WRITE_CHUNK):
+        chunk = rows[i:i + WRITE_CHUNK]
+        deltas = [scored[(rel_pos, alt_idx)] for _, rel_pos, _, alt_idx, _ in chunk]
+        writer.append(
+            [gpos for gpos, _, _, _, _ in chunk],
+            [BASES[ref_idx] for _, _, ref_idx, _, _ in chunk],
+            [BASES[alt_idx] for _, _, _, alt_idx, _ in chunk],
+            [rtype for _, _, _, _, rtype in chunk],
+            [d[0] for d in deltas],
+            [d[1] for d in deltas],
+        )
+        for (_, _, _, _, rtype), d in zip(chunk, deltas):
+            scores_by_region[rtype]["pastl"].append(abs(d[0]))
+            scores_by_region[rtype]["enformer"].append(abs(d[1]))
     writer.close()
+    os.replace(tmp_path, out_path)
 
     elapsed = time.time() - t0
     throughput = n_done / elapsed if elapsed > 0 else 0.0
-    print(f"  [{symbol}] {n_done:,} mutations in {elapsed / 60:.1f} min "
-          f"({throughput:.0f} mut/s) -> {out_path}")
+    print(f"  [{symbol}] {n_done:,} unique mutations scored ({len(rows):,} rows) in "
+          f"{elapsed / 60:.1f} min ({throughput:.0f} mut/s) -> {out_path}")
 
     # W&B logging: per-region score distributions and throughput
     log_dict = {
         "gene":                   symbol,
         "n_mutations":            n_done,
+        "n_rows":                 len(rows),
         "throughput_mut_per_s":   throughput,
         "elapsed_min":            elapsed / 60,
         "ref_pastl":             ref_pastl,
@@ -393,9 +386,9 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--config", required=True,
-                        help="Path to config.yaml config")
+                        help="Path to the model YAML config")
     parser.add_argument("--wandb_run_id", required=True,
-                        help="PASTL W&B run ID (e.g. s5fo3aak)")
+                        help="PASTL W&B run ID; locates the checkpoint directory")
     parser.add_argument("--checkpoint_name", default="best.pt",
                         help="Checkpoint filename within the run directory (default: best.pt)")
     parser.add_argument("--attention_head",
@@ -414,13 +407,10 @@ def main():
                         help="Mutations per forward pass (default: 4)")
     parser.add_argument("--amp", action=argparse.BooleanOptionalAction, default=False,
                         help="bf16 autocast (default: off = full fp32)")
-    parser.add_argument("--include_gene_body",
-                        action=argparse.BooleanOptionalAction, default=False,
-                        help="Also mutate positions in the gene body region (default: off)")
     parser.add_argument("--limit_positions", type=int, default=None,
                         help="Cap positions per region (e.g. 2 for a login-node smoke test)")
     parser.add_argument("--checkpoints_dir", default=_CHECKPOINTS_DIR,
-                        help="Base directory containing model checkpoints")
+                        help="Base directory containing model checkpoints (default: %(default)s)")
     args = parser.parse_args()
 
     import yaml
@@ -452,7 +442,9 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_float32_matmul_precision("high")
     torch.backends.cudnn.allow_tf32 = True
-    torch.backends.cudnn.benchmark = True   # fixed 196,608 bp input -> autotune convs
+    # Deterministic convolution algorithms
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
 
     checkpoint = Path(args.checkpoints_dir) / args.wandb_run_id / args.checkpoint_name
     pastl_model = load_pastl(cfg, checkpoint, device)
@@ -475,7 +467,6 @@ def main():
             "group":           group,
             "batch_size":      args.batch_size,
             "amp":             args.amp,
-            "include_gene_body": args.include_gene_body,
         },
     )
 
@@ -490,7 +481,6 @@ def main():
         amp=(args.amp and torch.cuda.is_available()),
         batch_size=args.batch_size,
         output_dir=args.output_dir,
-        include_gene_body=args.include_gene_body,
         limit_positions=args.limit_positions,
         wandb_run=wandb_run,
     )

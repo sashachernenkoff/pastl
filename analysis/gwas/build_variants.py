@@ -1,24 +1,11 @@
 r"""
-Build the GWAS variant→gene-window manifest (with VEP consequence classes).
+Build the GWAS variant -> gene-window manifest, with VEP consequence classes.
 
-Input: an OpenGWAS-format LUAD GWAS VCF (ebi-a-GCST004744.vcf.gz), GRCh37, whose
-per-variant DATA column encodes ES:SE:LP:AF:ID (ES = effect size, LP = -log10 p).
-
-Steps:
-  1. Parse the VCF → CHROM/POS/REF/ALT + EMPIRICAL_EFFECT (ES) + P_VALUE (10**-LP).
-  2. Lift hg19 → hg38 with a local chain file.
-  3. Map each variant to every protein window that contains it (one row per
-     variant×gene) via data/sequences_protein.bed. GWAS variants have no
-     pre-assigned target gene, so gene assignment is positional.
-  4. Run Ensembl VEP on the unique variant×gene set and attach a coarse
-     consequence class per variant against its assigned gene.
-
-Outputs (model-independent; shared by PASTL and Enformer scoring):
-  {output_dir}/gwas_manifest.tsv            positional map, no consequence
-  {output_dir}/gwas_manifest_annotated.tsv  + primary_consequence / consequence_class / IMPACT
+Parses the OpenGWAS LUAD VCF (GRCh37), lifts it to hg38, maps each variant to every
+protein window that contains it, and annotates consequences with Ensembl VEP.
 
 Usage:
-  python build_variants.py \
+  python analysis/gwas/build_variants.py \
       --gwas_vcf /path/to/ebi-a-GCST004744.vcf.gz \
       --sequences_bed data/sequences_protein.bed \
       --fasta /path/to/GRCh38.d1.vd1.fa \
@@ -124,8 +111,7 @@ def parse_vep(vep_out: Path) -> pd.DataFrame:
             rows.append(line.rstrip("\n").split("\t"))
     vep = pd.DataFrame(rows, columns=header).replace("-", np.nan)
 
-    # VEP reports GENCODE gene ids WITH a version (ENSG...N); TARGET_GENE is
-    # versionless, so strip the version before matching.
+    # VEP gene ids are versioned; TARGET_GENE is not
     vep["Gene"] = vep["Gene"].str.split(".").str[0]
     vep["target_from_id"] = vep["Uploaded_variation"].str.rsplit("_", n=1).str[-1]
     all_ids = set(vep["Uploaded_variation"].unique())

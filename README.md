@@ -10,8 +10,9 @@ redirects a pretrained genomic model towards a different layer of regulation.
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
 
-> **Manuscript in preparation.** Chernenkoff, S., Kemogne Kamdoum, A. G., Weeraman, J. & Long, Q.
-> *Transfer learning reveals post-transcriptional sequence determinants of protein level* (2026).
+> **Manuscript in preparation.** Chernenkoff, S., Kemogne Kamdoum, A. G., Wang, D., Chen, Y.,
+> Weeraman, J. & Long, Q. *Transfer learning reveals post-transcriptional sequence determinants
+> of protein level* (2026).
 
 ## Summary
 

@@ -29,7 +29,7 @@ redirects a pretrained genomic model towards a different layer of regulation.
 
 > **Note on data.** This repository contains code and lightweight reference files only. The
 > proteomics and RNA-seq data (CPTAC), germline genotypes, reference genome, GTEx and GENCODE
-> annotations, GWAS and QTL summary statistics, and trained checkpoints are **not** included.
+> annotations, and GWAS and QTL summary statistics are **not** included.
 > Several are large or under controlled access. Every input and output location is passed as
 > a command-line argument, so the pipeline can be pointed at local data directories.
 
@@ -240,6 +240,19 @@ python analysis/predict.py --config model/configs/config.yaml --mode enformer \
 python analysis/performance/performance.py -h
 ```
 
+## Model weights
+
+The trained PASTL weights are available on Zenodo
+([10.5281/zenodo.25533278](https://doi.org/10.5281/zenodo.25533278)). To use them, save
+`pastl_weights.pt` under `out/model/checkpoints/pastl/` and pass the folder and file names to
+any script that loads a checkpoint:
+
+```bash
+python analysis/predict.py --config model/configs/config.yaml --mode pastl \
+    --wandb_run_id pastl --checkpoint_name pastl_weights.pt \
+    --checkpoints_dir out/model/checkpoints --predictions_dir out/predictions
+```
+
 ## Dependencies
 
 See `requirements.txt`. Core stack: PyTorch, `enformer-pytorch`, NumPy, pandas,
@@ -247,4 +260,6 @@ scikit-learn, statsmodels and matplotlib.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Code is released under the [MIT License](LICENSE). The model weights are released under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and were finetuned from
+[EleutherAI/enformer-official-rough](https://huggingface.co/EleutherAI/enformer-official-rough).
